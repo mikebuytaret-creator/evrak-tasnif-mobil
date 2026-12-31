@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.RotateRight
@@ -85,6 +86,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.omniexplorer.mobile.data.model.DocumentTranslation
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
 import com.omniexplorer.mobile.ui.components.TextInputDialog
 import com.omniexplorer.mobile.ui.components.formatFileSize
 import com.omniexplorer.mobile.ui.theme.Emerald400
@@ -92,6 +94,7 @@ import com.omniexplorer.mobile.ui.theme.Emerald500
 import com.omniexplorer.mobile.ui.theme.Emerald950
 import com.omniexplorer.mobile.ui.theme.Indigo400
 import com.omniexplorer.mobile.ui.theme.Indigo500
+import com.omniexplorer.mobile.ui.theme.Rose400
 import com.omniexplorer.mobile.ui.theme.Slate100
 import com.omniexplorer.mobile.ui.theme.Slate300
 import com.omniexplorer.mobile.ui.theme.Slate400
@@ -118,6 +121,7 @@ fun DocumentViewerScreen(
     val localFile = remember(currentFile.path) { viewModel.getLocalFile(currentFile.path) }
 
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     val hasTranslation = currentFile.translation != null
     val tabs = remember(hasTranslation) {
@@ -212,6 +216,9 @@ fun DocumentViewerScreen(
                     IconButton(onClick = { shareFile() }) {
                         Icon(Icons.Rounded.Share, contentDescription = "Paylaş", tint = Slate300)
                     }
+                    IconButton(onClick = { showDeleteDialog = true }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Sil", tint = Rose400)
+                    }
                 }
             )
         }
@@ -293,6 +300,17 @@ fun DocumentViewerScreen(
             onConfirm = { newName ->
                 showRenameDialog = false
                 viewModel.renameItem(currentFile, newName)
+            }
+        )
+    }
+
+    if (showDeleteDialog) {
+        ConfirmDeleteDialog(
+            itemName = currentFile.name,
+            onDismiss = { showDeleteDialog = false },
+            onConfirm = {
+                showDeleteDialog = false
+                viewModel.deleteItem(currentFile)
             }
         )
     }
