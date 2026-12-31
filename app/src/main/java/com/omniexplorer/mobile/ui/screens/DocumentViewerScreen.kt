@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -76,6 +77,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -423,14 +425,111 @@ fun DocumentViewerScreen(
     }
 }
 
+/**
+ * Thread-safe lazy PDF page renderer backed by a bounded LRU bitmap cache.
+ * Only pages actually scrolled into view are rendered, cutting RAM usage dramatically
+ * on large multi-page PDFs while keeping scrolling instant.
+ */
+private class LazyPdfSession(private val file: File) {
+    private val renderLock = Any()
+    private var pfd: ParcelFileDescriptor? = null
+    private var renderer: PdfRenderer? = null
+    @Volatile private var closed = false
+
+    var pageCount: Int = 0
+        private set
+    var pageAspectRatios: List<Float> = emptyList()
+        private set
+
+    private val pageCache = object : LruCache<Int, Bitmap>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
+    }
+
+    suspend fun open(): Result<Unit> = withContext(Dispatchers.IO) {
+        synchronized(renderLock) {
+            runCatching {
+                if (closed) throw IllegalStateException("PDF oturumu kapalı.")
+                val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val pdf = PdfRenderer(descriptor)
+                val count = pdf.pageCount
+                val ratios = ArrayList<Float>(count)
+                for (i in 0 until count) {
+                    pdf.openPage(i).use { page ->
+                        val w = page.width.coerceAtLeast(1).toFloat()
+                        val h = page.height.coerceAtLeast(1).toFloat()
+                        ratios.add((w / h).coerceIn(0.4f, 2.5f))
+                    }
+                }
+                pfd = descriptor
+                renderer = pdf
+                pageCount = count
+                pageAspectRatios = ratios
+                Unit
+            }
+        }
+    }
+
+    fun getCachedPage(index: Int): Bitmap? {
+        val bmp = pageCache.get(index)
+        return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
+
+    suspend fun renderPage(index: Int, maxWidth: Int = 1280): Bitmap? = withContext(Dispatchers.IO) {
+        getCachedPage(index)?.let { return@withContext it }
+        synchronized(renderLock) {
+            if (closed) return@withContext null
+            getCachedPage(index)?.let { return@withContext it }
+            val pdf = renderer ?: return@withContext null
+            if (index !in 0 until pdf.pageCount) return@withContext null
+            try {
+                pdf.openPage(index).use { page ->
+                    val ratio = maxWidth.toFloat() / page.width.coerceAtLeast(1)
+                    val targetW = maxWidth
+                    val targetH = (page.height * ratio).toInt().coerceIn(200, 2800)
+                    val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    pageCache.put(index, bmp)
+                    bmp
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun close() {
+        synchronized(renderLock) {
+            closed = true
+            pageCache.evictAll()
+            try {
+                renderer?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                pfd?.close()
+            } catch (_: Exception) {
+            }
+            renderer = null
+            pfd = null
+        }
+    }
+
+    companion object {
+        private const val MAX_CACHE_BYTES = 24 * 1024 * 1024 // 24 MB bounded page cache
+    }
+}
+
 @Composable
 private fun NativePdfViewer(
     file: File,
     onZoomChanged: (Boolean) -> Unit
 ) {
-    var pageBitmaps by remember(file.absolutePath) { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
-    var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    val session = remember(file.absolutePath, file.lastModified()) { LazyPdfSession(file) }
+    var pageCount by remember(session) { mutableIntStateOf(0) }
+    var aspectRatios by remember(session) { mutableStateOf<List<Float>>(emptyList()) }
+    var isLoading by remember(session) { mutableStateOf(true) }
+    var errorMsg by remember(session) { mutableStateOf<String?>(null) }
     var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
     var offset by remember(file.absolutePath) { mutableStateOf(Offset.Zero) }
 
@@ -438,42 +537,21 @@ private fun NativePdfViewer(
         onZoomChanged(scale > 1.01f)
     }
 
-    DisposableEffect(file.absolutePath) {
-        onDispose {
-            pageBitmaps.forEach { if (!it.isRecycled) it.recycle() }
-        }
+    DisposableEffect(session) {
+        onDispose { session.close() }
     }
 
-    LaunchedEffect(file.absolutePath) {
+    LaunchedEffect(session) {
         isLoading = true
         errorMsg = null
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val renderer = PdfRenderer(pfd)
-                val maxWidth = 1440
-                val list = mutableListOf<Bitmap>()
-                try {
-                    for (i in 0 until renderer.pageCount) {
-                        renderer.openPage(i).use { page ->
-                            val ratio = maxWidth.toFloat() / page.width.coerceAtLeast(1)
-                            val targetW = maxWidth
-                            val targetH = (page.height * ratio).toInt().coerceIn(200, 3200)
-                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            list.add(bmp)
-                        }
-                    }
-                } finally {
-                    renderer.close()
-                    pfd.close()
-                }
-                list
+        session.open()
+            .onSuccess {
+                pageCount = session.pageCount
+                aspectRatios = session.pageAspectRatios
             }
-        }
-        result.onSuccess { pageBitmaps = it }
-            .onFailure { errorMsg = it.message ?: "PDF açılamadı." }
+            .onFailure {
+                errorMsg = it.message ?: "PDF açılamadı."
+            }
         isLoading = false
     }
 
@@ -498,7 +576,7 @@ private fun NativePdfViewer(
                 ) {
                     CircularProgressIndicator(color = Indigo400)
                     Spacer(Modifier.height(10.dp))
-                    Text("PDF sayfaları hazırlanıyor...", color = Slate400, fontSize = 13.sp)
+                    Text("PDF hazırlanıyor...", color = Slate400, fontSize = 13.sp)
                 }
             }
 
@@ -526,23 +604,50 @@ private fun NativePdfViewer(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     userScrollEnabled = scale <= 1.01f
                 ) {
-                    itemsIndexed(pageBitmaps) { index, bitmap ->
+                    items(count = pageCount, key = { it }) { index ->
+                        val ratio = aspectRatios.getOrElse(index) { 0.707f }
+                        val pageBitmap by produceState<Bitmap?>(
+                            initialValue = session.getCachedPage(index),
+                            key1 = session,
+                            key2 = index
+                        ) {
+                            if (value == null) {
+                                value = session.renderPage(index)
+                            }
+                        }
+
                         Column {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = Color.White,
                                 shadowElevation = 4.dp,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(ratio)
                             ) {
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Sayfa ${index + 1}",
-                                    contentScale = ContentScale.FillWidth,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                val bmp = pageBitmap
+                                if (bmp != null && !bmp.isRecycled) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Sayfa ${index + 1}",
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Indigo400
+                                        )
+                                    }
+                                }
                             }
                             Text(
-                                text = "Sayfa ${index + 1} / ${pageBitmaps.size}",
+                                text = "Sayfa ${index + 1} / $pageCount",
                                 color = Slate400,
                                 fontSize = 11.sp,
                                 modifier = Modifier

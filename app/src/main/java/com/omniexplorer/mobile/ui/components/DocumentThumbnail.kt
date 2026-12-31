@@ -47,10 +47,12 @@ import java.io.File
 
 /**
  * Lightweight in-memory LRU cache for rendered PDF page-1 thumbnails.
- * Keyed by absolute path + lastModified so replaced files invalidate automatically.
+ * Renders a single shared 320px thumbnail per PDF so switching between list view
+ * and 2/3/4/5-column gallery grids reuses the exact same cached bitmap with zero re-renders.
  */
 private object PdfThumbnailCache {
-    private const val MAX_CACHE_BYTES = 8 * 1024 * 1024 // 8 MB
+    private const val MAX_CACHE_BYTES = 10 * 1024 * 1024 // 10 MB
+    private const val SHARED_RENDER_WIDTH_PX = 320
 
     private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -58,14 +60,16 @@ private object PdfThumbnailCache {
 
     private val renderLock = Any()
 
+    fun keyFor(file: File): String = "${file.absolutePath}|${file.lastModified()}"
+
     fun get(key: String): Bitmap? {
         val bmp = cache.get(key)
         return if (bmp != null && !bmp.isRecycled) bmp else null
     }
 
-    fun loadOrRender(file: File, targetWidthPx: Int = 220): Bitmap? {
+    fun loadOrRender(file: File): Bitmap? {
         if (!file.exists() || !file.isFile) return null
-        val key = "${file.absolutePath}|${file.lastModified()}|$targetWidthPx"
+        val key = keyFor(file)
         get(key)?.let { return it }
 
         return synchronized(renderLock) {
@@ -75,9 +79,9 @@ private object PdfThumbnailCache {
                     PdfRenderer(pfd).use { renderer ->
                         if (renderer.pageCount <= 0) return null
                         renderer.openPage(0).use { page ->
-                            val ratio = targetWidthPx.toFloat() / page.width.coerceAtLeast(1)
-                            val targetW = targetWidthPx
-                            val targetH = (page.height * ratio).toInt().coerceIn(80, 400)
+                            val ratio = SHARED_RENDER_WIDTH_PX.toFloat() / page.width.coerceAtLeast(1)
+                            val targetW = SHARED_RENDER_WIDTH_PX
+                            val targetH = (page.height * ratio).toInt().coerceIn(100, 520)
                             val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(android.graphics.Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -139,8 +143,8 @@ fun DocumentThumbnail(
         }
 
         item.isPdfFile && fileExists -> {
-            val cacheKey = remember(localFile?.absolutePath, localFile?.lastModified(), renderWidthPx) {
-                "${localFile?.absolutePath}|${localFile?.lastModified()}|$renderWidthPx"
+            val cacheKey = remember(localFile?.absolutePath, localFile?.lastModified()) {
+                localFile?.let { PdfThumbnailCache.keyFor(it) }.orEmpty()
             }
             val thumbnail by produceState<Bitmap?>(
                 initialValue = PdfThumbnailCache.get(cacheKey),
@@ -148,7 +152,7 @@ fun DocumentThumbnail(
             ) {
                 if (value == null && localFile != null) {
                     value = withContext(Dispatchers.IO) {
-                        PdfThumbnailCache.loadOrRender(localFile, targetWidthPx = renderWidthPx)
+                        PdfThumbnailCache.loadOrRender(localFile)
                     }
                 }
             }

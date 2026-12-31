@@ -60,15 +60,32 @@ class MetadataManager(private val vaultRoot: File) {
     private val metaFile: File
         get() = File(vaultRoot, META_FILE_NAME)
 
+    // In-memory cache invalidated whenever .workspace_meta.json changes on disk
+    private var cachedMeta: WorkspaceMetadata? = null
+    private var cachedLastModified: Long = -1L
+    private var cachedLength: Long = -1L
+
     @Synchronized
     fun loadMetadata(): WorkspaceMetadata {
         return try {
-            if (metaFile.exists()) {
-                val text = metaFile.readText(Charsets.UTF_8)
-                json.decodeFromString<WorkspaceMetadata>(text)
-            } else {
-                WorkspaceMetadata()
+            if (!metaFile.exists()) {
+                cachedMeta = null
+                cachedLastModified = -1L
+                cachedLength = -1L
+                return WorkspaceMetadata()
             }
+            val lm = metaFile.lastModified()
+            val len = metaFile.length()
+            val existing = cachedMeta
+            if (existing != null && lm == cachedLastModified && len == cachedLength) {
+                return existing
+            }
+            val text = metaFile.readText(Charsets.UTF_8)
+            val parsed = json.decodeFromString<WorkspaceMetadata>(text)
+            cachedMeta = parsed
+            cachedLastModified = lm
+            cachedLength = len
+            parsed
         } catch (_: Exception) {
             WorkspaceMetadata()
         }
@@ -84,6 +101,9 @@ class MetadataManager(private val vaultRoot: File) {
                 tempFile.copyTo(metaFile, overwrite = true)
                 tempFile.delete()
             }
+            cachedMeta = data
+            cachedLastModified = metaFile.lastModified()
+            cachedLength = metaFile.length()
             true
         } catch (_: Exception) {
             false
@@ -250,16 +270,26 @@ class MetadataManager(private val vaultRoot: File) {
         val orphanKeys = data.files.keys.filter { it !in normalizedActive }
         if (orphanKeys.isEmpty()) return
 
+        // Build fingerprint -> untracked path index once to avoid repeated MD5 reads
+        val untrackedPaths = normalizedActive.filter { !data.files.containsKey(it) }
+        if (untrackedPaths.isEmpty()) return
+        val fingerprintToPath = HashMap<String, String>(untrackedPaths.size)
+        for (curr in untrackedPaths) {
+            val fp = computeFingerprint(File(vaultRoot, curr))
+            if (fp.isNotEmpty() && !fingerprintToPath.containsKey(fp)) {
+                fingerprintToPath[fp] = curr
+            }
+        }
+
         var changed = false
+        val claimedPaths = mutableSetOf<String>()
         for (orphanKey in orphanKeys) {
             val orphan = data.files[orphanKey] ?: continue
             if (orphan.fingerprint.isEmpty()) continue
 
-            val match = normalizedActive.firstOrNull { curr ->
-                !data.files.containsKey(curr) &&
-                    computeFingerprint(File(vaultRoot, curr)) == orphan.fingerprint
-            }
+            val match = fingerprintToPath[orphan.fingerprint]?.takeIf { it !in claimedPaths }
             if (match != null) {
+                claimedPaths.add(match)
                 data.files.remove(orphanKey)
                 data.files[match] = orphan.copy(
                     path = match,
