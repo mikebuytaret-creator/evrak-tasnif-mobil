@@ -974,7 +974,7 @@ fun VaultScreen(
                 }
 
                 // Floating column-count indicator while pinching in gallery view
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showColumnBadge && state.viewMode == ViewMode.GRID,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
