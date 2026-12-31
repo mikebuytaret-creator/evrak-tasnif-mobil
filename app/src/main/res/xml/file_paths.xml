@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Strictly isolated app-private vault & temporary camera capture folder -->
+    <files-path name="vault" path="OmniVault/" />
+    <cache-path name="camera_cache" path="camera_capture/" />
+</paths>

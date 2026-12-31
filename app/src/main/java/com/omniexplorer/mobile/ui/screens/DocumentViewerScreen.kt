@@ -1,0 +1,621 @@
+package com.omniexplorer.mobile.ui.screens
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import com.omniexplorer.mobile.data.model.DocumentTranslation
+import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.formatFileSize
+import com.omniexplorer.mobile.ui.theme.Emerald400
+import com.omniexplorer.mobile.ui.theme.Emerald500
+import com.omniexplorer.mobile.ui.theme.Emerald950
+import com.omniexplorer.mobile.ui.theme.Indigo400
+import com.omniexplorer.mobile.ui.theme.Indigo500
+import com.omniexplorer.mobile.ui.theme.Slate100
+import com.omniexplorer.mobile.ui.theme.Slate300
+import com.omniexplorer.mobile.ui.theme.Slate400
+import com.omniexplorer.mobile.ui.theme.Slate700
+import com.omniexplorer.mobile.ui.theme.Slate800
+import com.omniexplorer.mobile.ui.theme.Slate900
+import com.omniexplorer.mobile.ui.theme.Slate950
+import com.omniexplorer.mobile.ui.viewmodel.VaultViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocumentViewerScreen(
+    file: FileItem,
+    viewModel: VaultViewModel,
+    onBack: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val localFile = remember(file.path) { viewModel.getLocalFile(file.path) }
+    val currentFile = state.selectedFile?.takeIf { it.path == file.path } ?: file
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val hasTranslation = currentFile.translation != null
+    val tabs = remember(hasTranslation) {
+        if (hasTranslation) listOf("Belge", "Açıklama", "TR Çeviri")
+        else listOf("Belge", "Açıklama")
+    }
+
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearMessage()
+        }
+    }
+    LaunchedEffect(state.error) {
+        state.error?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearError()
+        }
+    }
+
+    fun shareFile() {
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                localFile
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = currentFile.mimeType ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Belgeyi Paylaş"))
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "Paylaşılamadı: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Scaffold(
+        containerColor = Slate950,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Slate900,
+                    titleContentColor = Slate100
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = Slate100)
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = currentFile.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${currentFile.path} • ${formatFileSize(currentFile.size)}",
+                            fontSize = 11.sp,
+                            color = Slate400,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { viewModel.uploadFileToDesktop(currentFile) }) {
+                        Icon(
+                            Icons.Rounded.CloudUpload,
+                            contentDescription = "Bilgisayara Gönder",
+                            tint = Emerald400
+                        )
+                    }
+                    IconButton(onClick = { shareFile() }) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Paylaş", tint = Slate300)
+                    }
+                }
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            TabRow(
+                selectedTabIndex = selectedTab.coerceAtMost(tabs.lastIndex),
+                containerColor = Slate900,
+                contentColor = Indigo400,
+                indicator = { positions ->
+                    val idx = selectedTab.coerceAtMost(positions.lastIndex)
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(positions[idx]),
+                        color = if (idx == 2) Emerald400 else Indigo500
+                    )
+                }
+            ) {
+                tabs.forEachIndexed { idx, label ->
+                    Tab(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (idx == 2) {
+                                    Icon(Icons.Rounded.Translate, null, modifier = Modifier.size(14.dp), tint = Emerald400)
+                                }
+                                Text(
+                                    label,
+                                    color = if (selectedTab == idx) {
+                                        if (idx == 2) Emerald400 else Slate100
+                                    } else Slate400,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                0 -> {
+                    when {
+                        currentFile.isPdfFile -> NativePdfViewer(localFile)
+                        currentFile.isImageFile -> ZoomableImageViewer(localFile)
+                        else -> UnsupportedFileBox(currentFile.name, onShare = ::shareFile)
+                    }
+                }
+
+                1 -> {
+                    NoteEditorPanel(
+                        initialNote = currentFile.description.orEmpty(),
+                        filePath = currentFile.path,
+                        onSave = { viewModel.saveDescription(currentFile.path, it) }
+                    )
+                }
+
+                2 -> {
+                    currentFile.translation?.let { TranslationPanel(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativePdfViewer(file: File) {
+    var pageBitmaps by remember(file.absolutePath) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
+    var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    DisposableEffect(file.absolutePath) {
+        onDispose {
+            pageBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    LaunchedEffect(file.absolutePath) {
+        isLoading = true
+        errorMsg = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(pfd)
+                val maxWidth = 1440
+                val list = mutableListOf<Bitmap>()
+                try {
+                    for (i in 0 until renderer.pageCount) {
+                        renderer.openPage(i).use { page ->
+                            val ratio = maxWidth.toFloat() / page.width.coerceAtLeast(1)
+                            val targetW = maxWidth
+                            val targetH = (page.height * ratio).toInt().coerceIn(200, 3200)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            list.add(bmp)
+                        }
+                    }
+                } finally {
+                    renderer.close()
+                    pfd.close()
+                }
+                list
+            }
+        }
+        result.onSuccess { pageBitmaps = it }
+            .onFailure { errorMsg = it.message ?: "PDF açılamadı." }
+        isLoading = false
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Slate950)
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 3.5f)
+                    scale = nextScale
+                    offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                }
+            }
+    ) {
+        when {
+            isLoading -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = Indigo400)
+                    Spacer(Modifier.height(10.dp))
+                    Text("PDF sayfaları hazırlanıyor...", color = Slate400, fontSize = 13.sp)
+                }
+            }
+
+            errorMsg != null -> {
+                Text(
+                    text = errorMsg.orEmpty(),
+                    color = Slate300,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(pageBitmaps) { index, bitmap ->
+                        Column {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = "Sayfa ${index + 1}",
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Text(
+                                text = "Sayfa ${index + 1} / ${pageBitmaps.size}",
+                                color = Slate400,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImageViewer(file: File) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var rotation by remember { mutableFloatStateOf(0f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Slate950)
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale > 1f) offset + pan else Offset.Zero
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = file,
+                contentDescription = file.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        rotationZ = rotation
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
+            )
+        }
+        Surface(color = Slate900, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { scale = (scale - 0.5f).coerceAtLeast(1f); if (scale == 1f) offset = Offset.Zero }) {
+                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Küçült", tint = Slate300)
+                }
+                Text("${(scale * 100).toInt()}%", color = Slate100, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                IconButton(onClick = { scale = (scale + 0.5f).coerceAtMost(5f) }) {
+                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Büyüt", tint = Slate300)
+                }
+                Spacer(Modifier.width(16.dp))
+                IconButton(onClick = { rotation = (rotation + 90f) % 360f }) {
+                    Icon(Icons.Rounded.RotateRight, contentDescription = "Döndür", tint = Slate300)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteEditorPanel(
+    initialNote: String,
+    filePath: String,
+    onSave: (String) -> Unit
+) {
+    var text by remember(filePath, initialNote) { mutableStateOf(initialNote) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+        Text(
+            text = "Belge Açıklaması & Notlar",
+            color = Slate100,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Masaüstü OmniExplorer ile birebir aynı .workspace_meta.json formatında saklanır.",
+            color = Slate400,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            placeholder = { Text("Bu belge hakkında notlarınızı yazın...") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Indigo500,
+                unfocusedBorderColor = Slate700,
+                focusedContainerColor = Slate900,
+                unfocusedContainerColor = Slate900,
+                focusedTextColor = Slate100,
+                unfocusedTextColor = Slate100
+            )
+        )
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = { onSave(text) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Indigo500),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Açıklamayı Kaydet")
+        }
+    }
+}
+
+@Composable
+private fun TranslationPanel(translation: DocumentTranslation) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Emerald950,
+            border = BorderStroke(1.dp, Emerald500.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = translation.documentType.ifBlank { "Belge Özeti" },
+                    color = Emerald400,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (translation.summary.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = translation.summary,
+                        color = Slate100,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+        }
+
+        if (translation.keyDetails.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Slate900,
+                border = BorderStroke(1.dp, Slate800),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Önemli Bilgiler", color = Indigo400, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    translation.keyDetails.forEachIndexed { idx, kv ->
+                        if (idx > 0) HorizontalDivider(color = Slate800, modifier = Modifier.padding(vertical = 6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(kv.label, color = Slate400, fontSize = 12.sp, modifier = Modifier.weight(0.45f))
+                            Text(
+                                kv.value,
+                                color = Slate100,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(0.55f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (translation.translatedText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Slate900,
+                border = BorderStroke(1.dp, Slate800),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Tam Türkçe Çeviri", color = Slate300, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = translation.translatedText,
+                        color = Slate100,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnsupportedFileBox(fileName: String, onShare: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Rounded.InsertDriveFile, null, tint = Slate700, modifier = Modifier.size(56.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(fileName, color = Slate100, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Bu dosya türü uygulama içinde önizlenemiyor. Dış uygulamada açmak için paylaşabilirsiniz.",
+                color = Slate400,
+                fontSize = 13.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(onClick = onShare, colors = ButtonDefaults.buttonColors(containerColor = Indigo500)) {
+                Text("Paylaş / Dışarıda Aç")
+            }
+        }
+    }
+}
