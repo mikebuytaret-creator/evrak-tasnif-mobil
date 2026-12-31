@@ -256,7 +256,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun renameItem(item: FileItem, newName: String) {
         viewModelScope.launch {
             storage.renameItem(item.path, newName)
-                .onSuccess {
+                .onSuccess { newRelPath ->
+                    // Keep DocumentViewer open and synced if the currently viewed file was renamed
+                    if (_uiState.value.selectedFile?.path == item.path) {
+                        val updatedName = newRelPath.substringAfterLast('/')
+                        _uiState.update { state ->
+                            state.copy(
+                                selectedFile = state.selectedFile?.copy(
+                                    path = newRelPath,
+                                    name = updatedName
+                                )
+                            )
+                        }
+                    }
                     emitMessage("Ad güncellendi.")
                     refreshVault()
                 }

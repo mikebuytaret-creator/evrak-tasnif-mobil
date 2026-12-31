@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Share
@@ -83,6 +85,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.omniexplorer.mobile.data.model.DocumentTranslation
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.TextInputDialog
 import com.omniexplorer.mobile.ui.components.formatFileSize
 import com.omniexplorer.mobile.ui.theme.Emerald400
 import com.omniexplorer.mobile.ui.theme.Emerald500
@@ -111,9 +114,10 @@ fun DocumentViewerScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val localFile = remember(file.path) { viewModel.getLocalFile(file.path) }
-    val currentFile = state.selectedFile?.takeIf { it.path == file.path } ?: file
+    val currentFile = state.selectedFile ?: file
+    val localFile = remember(currentFile.path) { viewModel.getLocalFile(currentFile.path) }
 
+    var showRenameDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     val hasTranslation = currentFile.translation != null
     val tabs = remember(hasTranslation) {
@@ -171,7 +175,9 @@ fun DocumentViewerScreen(
                     }
                 },
                 title = {
-                    Column {
+                    Column(
+                        modifier = Modifier.clickable { showRenameDialog = true }
+                    ) {
                         Text(
                             text = currentFile.name,
                             fontSize = 14.sp,
@@ -189,6 +195,13 @@ fun DocumentViewerScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showRenameDialog = true }) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "Yeniden Adlandır",
+                            tint = Slate300
+                        )
+                    }
                     IconButton(onClick = { viewModel.uploadFileToDesktop(currentFile) }) {
                         Icon(
                             Icons.Rounded.CloudUpload,
@@ -268,6 +281,20 @@ fun DocumentViewerScreen(
                 }
             }
         }
+    }
+
+    if (showRenameDialog) {
+        TextInputDialog(
+            title = "Belgeyi Yeniden Adlandır",
+            label = "Yeni Ad",
+            initialValue = currentFile.name,
+            confirmText = "Değiştir",
+            onDismiss = { showRenameDialog = false },
+            onConfirm = { newName ->
+                showRenameDialog = false
+                viewModel.renameItem(currentFile, newName)
+            }
+        )
     }
 }
 
