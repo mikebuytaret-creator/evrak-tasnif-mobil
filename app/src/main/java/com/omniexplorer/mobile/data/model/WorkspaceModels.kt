@@ -117,3 +117,18 @@ data class DesktopConnectionConfig(
     val isConfigured: Boolean
         get() = baseUrl.isNotBlank() && (token.isNotBlank() || pin.isNotBlank())
 }
+
+enum class SortMode(val label: String) {
+    DEFAULT("Varsayılan (Ad A→Z)"),
+    NAME_DESC("Ad (Z → A)"),
+    DATE_DESC("Tarih (Yeni → Eski)"),
+    DATE_ASC("Tarih (Eski → Yeni)"),
+    SIZE_DESC("Boyut (Büyük → Küçük)"),
+    SIZE_ASC("Boyut (Küçük → Büyük)"),
+    TYPE("Tür (PDF / Görsel)")
+}
+
+enum class ViewMode {
+    LIST,
+    GRID
+}

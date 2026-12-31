@@ -129,6 +129,7 @@ fun SaveDocumentMetaDialog(
     title: String,
     suggestedName: String,
     onDismiss: () -> Unit,
+    onCleanPages: (() -> Unit)? = null,
     onConfirm: (docName: String, description: String) -> Unit
 ) {
     val (suggestedBase, suggestedExt) = remember(suggestedName) { splitFileName(suggestedName) }
@@ -165,6 +166,23 @@ fun SaveDocumentMetaDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (onCleanPages != null) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onCleanPages,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Leke / Alan Sil (Kalıcı Düzenle)", color = Emerald400, fontSize = 12.sp)
+                    }
+                    Text(
+                        text = "İpucu: Tarayıcıdaki 'Säubern' geri gelirse bu araçla silinen alanlar PDF'e kalıcı işlenir.",
+                        color = Slate400,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
         },
         confirmButton = {

@@ -65,7 +65,7 @@ private object PdfThumbnailCache {
 
     fun loadOrRender(file: File, targetWidthPx: Int = 220): Bitmap? {
         if (!file.exists() || !file.isFile) return null
-        val key = "${file.absolutePath}|${file.lastModified()}"
+        val key = "${file.absolutePath}|${file.lastModified()}|$targetWidthPx"
         get(key)?.let { return it }
 
         return synchronized(renderLock) {
@@ -102,23 +102,27 @@ fun DocumentThumbnail(
     item: FileItem,
     localFile: File?,
     size: Dp = 52.dp,
+    fillContainer: Boolean = false,
+    renderWidthPx: Int = if (fillContainer) 420 else 220,
+    showPdfBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(10.dp)
+    val sizeModifier = if (fillContainer) modifier.fillMaxSize() else modifier.size(size)
     val fileExists = localFile != null && localFile.exists() && localFile.isFile
 
     when {
         item.isImageFile && fileExists -> {
             val context = LocalContext.current
-            val imageRequest = remember(localFile?.absolutePath, localFile?.lastModified()) {
+            val imageRequest = remember(localFile?.absolutePath, localFile?.lastModified(), renderWidthPx) {
                 ImageRequest.Builder(context)
                     .data(localFile)
-                    .size(220, 220)
+                    .size(renderWidthPx, renderWidthPx)
                     .crossfade(true)
                     .build()
             }
             Surface(
-                modifier = modifier.size(size),
+                modifier = sizeModifier,
                 shape = shape,
                 color = Purple400.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, Slate700.copy(alpha = 0.7f))
@@ -135,8 +139,8 @@ fun DocumentThumbnail(
         }
 
         item.isPdfFile && fileExists -> {
-            val cacheKey = remember(localFile?.absolutePath, localFile?.lastModified()) {
-                "${localFile?.absolutePath}|${localFile?.lastModified()}"
+            val cacheKey = remember(localFile?.absolutePath, localFile?.lastModified(), renderWidthPx) {
+                "${localFile?.absolutePath}|${localFile?.lastModified()}|$renderWidthPx"
             }
             val thumbnail by produceState<Bitmap?>(
                 initialValue = PdfThumbnailCache.get(cacheKey),
@@ -144,13 +148,13 @@ fun DocumentThumbnail(
             ) {
                 if (value == null && localFile != null) {
                     value = withContext(Dispatchers.IO) {
-                        PdfThumbnailCache.loadOrRender(localFile)
+                        PdfThumbnailCache.loadOrRender(localFile, targetWidthPx = renderWidthPx)
                     }
                 }
             }
 
             Surface(
-                modifier = modifier.size(size),
+                modifier = sizeModifier,
                 shape = shape,
                 color = if (thumbnail != null) Color.White else Rose400.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, Slate700.copy(alpha = 0.7f))
@@ -166,19 +170,21 @@ fun DocumentThumbnail(
                                 .fillMaxSize()
                                 .clip(shape)
                         )
-                        // Subtle corner badge so PDFs are instantly distinguishable from photos
-                        Surface(
-                            shape = RoundedCornerShape(topStart = 5.dp),
-                            color = Color(0xFFE11D48).copy(alpha = 0.92f),
-                            modifier = Modifier.align(Alignment.BottomEnd)
-                        ) {
-                            Text(
-                                text = "PDF",
-                                color = Color.White,
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
+                        if (showPdfBadge) {
+                            // Subtle corner badge so PDFs are instantly distinguishable from photos
+                            Surface(
+                                shape = RoundedCornerShape(topStart = 5.dp),
+                                color = Color(0xFFE11D48).copy(alpha = 0.92f),
+                                modifier = Modifier.align(Alignment.BottomEnd)
+                            ) {
+                                Text(
+                                    text = "PDF",
+                                    color = Color.White,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     } else {
                         Icon(
@@ -204,7 +210,7 @@ fun DocumentThumbnail(
                 else -> Indigo400
             }
             Surface(
-                modifier = modifier.size(size),
+                modifier = sizeModifier,
                 shape = shape,
                 color = iconTint.copy(alpha = 0.14f)
             ) {

@@ -1,6 +1,9 @@
 package com.omniexplorer.mobile.data.local
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -387,6 +390,54 @@ class VaultStorageManager(private val context: Context) {
             if (score > 0) SearchHit(file, score.coerceAtMost(100), reasons.distinct().joinToString(" • "))
             else null
         }.sortedByDescending { it.score }
+    }
+
+    suspend fun buildPdfFromImageFiles(
+        imageFiles: List<File>,
+        targetFolder: String,
+        preferredName: String? = null,
+        description: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(imageFiles.isNotEmpty()) { "PDF için sayfa bulunamadı." }
+            val dir = resolveSafeFile(targetFolder).apply { if (!exists()) mkdirs() }
+            val baseName = preferredName?.takeIf { it.isNotBlank() }?.let { pref ->
+                if (pref.lowercase(Locale.ROOT).endsWith(".pdf")) pref else "$pref.pdf"
+            } ?: generateTimestampName("pdf")
+            val destFile = uniqueFile(dir, sanitizeName(baseName))
+
+            val pdfDocument = PdfDocument()
+            try {
+                imageFiles.forEachIndexed { idx, file ->
+                    val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                        ?: throw IllegalStateException("Sayfa ${idx + 1} okunamadı.")
+                    try {
+                        val pageInfo = PdfDocument.PageInfo.Builder(
+                            bitmap.width.coerceAtLeast(1),
+                            bitmap.height.coerceAtLeast(1),
+                            idx + 1
+                        ).create()
+                        val page = pdfDocument.startPage(pageInfo)
+                        page.canvas.drawColor(android.graphics.Color.WHITE)
+                        page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                        pdfDocument.finishPage(page)
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                }
+                FileOutputStream(destFile).use { out ->
+                    pdfDocument.writeTo(out)
+                }
+            } finally {
+                pdfDocument.close()
+            }
+
+            val relPath = vaultRoot.toPath().relativize(destFile.toPath()).toString().replace('\\', '/')
+            if (!description.isNullOrBlank()) {
+                metadataManager.updateDescription(relPath, description.trim())
+            }
+            relPath
+        }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {

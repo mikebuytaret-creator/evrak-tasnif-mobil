@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -46,14 +53,19 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -75,11 +87,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -90,12 +107,16 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.data.model.SortMode
+import com.omniexplorer.mobile.data.model.ViewMode
 import com.omniexplorer.mobile.ui.components.AiSettingsDialog
 import com.omniexplorer.mobile.ui.components.BackupRestoreDialog
 import com.omniexplorer.mobile.ui.components.ConfirmBulkDeleteDialog
 import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
+import com.omniexplorer.mobile.ui.components.FileGridTile
 import com.omniexplorer.mobile.ui.components.FileItemCard
 import com.omniexplorer.mobile.ui.components.FolderCard
+import com.omniexplorer.mobile.ui.components.FolderGridTile
 import com.omniexplorer.mobile.ui.components.MoveItemDialog
 import com.omniexplorer.mobile.ui.components.SaveDocumentMetaDialog
 import com.omniexplorer.mobile.ui.components.TextInputDialog
@@ -115,6 +136,7 @@ import com.omniexplorer.mobile.ui.theme.Slate800
 import com.omniexplorer.mobile.ui.theme.Slate900
 import com.omniexplorer.mobile.ui.theme.Slate950
 import com.omniexplorer.mobile.ui.viewmodel.VaultViewModel
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -125,16 +147,20 @@ import java.util.Locale
 fun VaultScreen(
     viewModel: VaultViewModel,
     onOpenFile: (FileItem, List<FileItem>) -> Unit,
-    onOpenSync: () -> Unit
+    onOpenSync: () -> Unit,
+    onOpenScanCleanup: (List<Uri>) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var fabExpanded by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showAiSettingsDialog by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showColumnBadge by remember { mutableStateOf(false) }
     var itemToRename by remember { mutableStateOf<FileItem?>(null) }
     var itemToMove by remember { mutableStateOf<FileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<FileItem?>(null) }
@@ -148,6 +174,14 @@ fun VaultScreen(
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
     var pendingSavePdfUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingScanPageUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+
+    LaunchedEffect(showColumnBadge, state.gridColumns) {
+        if (showColumnBadge) {
+            delay(1100)
+            showColumnBadge = false
+        }
+    }
 
     val visibleFiles = remember(state.searchQuery, state.searchHits, state.currentEntries) {
         if (state.searchQuery.isNotBlank()) state.searchHits.map { it.item }
@@ -275,8 +309,12 @@ fun VaultScreen(
         if (result.resultCode == Activity.RESULT_OK) {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val pdfUri = scanResult?.pdf?.uri
+            val pageUris = scanResult?.pages?.map { it.imageUri }.orEmpty()
             if (pdfUri != null) {
                 pendingSavePdfUri = pdfUri
+                pendingScanPageUris = pageUris
+            } else if (pageUris.isNotEmpty()) {
+                onOpenScanCleanup(pageUris)
             }
         }
     }
@@ -684,12 +722,72 @@ fun VaultScreen(
                 }
             }
 
-            // Folder Breadcrumb Navigation
+            // Folder Breadcrumb + Sort & View Mode Toolbar
             if (state.searchQuery.isBlank()) {
-                BreadcrumbBar(
-                    currentFolder = state.currentFolder,
-                    onNavigate = viewModel::navigateToFolder
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        BreadcrumbBar(
+                            currentFolder = state.currentFolder,
+                            onNavigate = viewModel::navigateToFolder
+                        )
+                    }
+
+                    // Sort dropdown menu
+                    Box {
+                        IconButton(
+                            onClick = { showSortMenu = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sort,
+                                contentDescription = "Sırala",
+                                tint = if (state.sortMode != SortMode.DEFAULT) Indigo400 else Slate300,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            SortMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = mode.label,
+                                            fontWeight = if (state.sortMode == mode) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (state.sortMode == mode) Indigo400 else Slate100
+                                        )
+                                    },
+                                    trailingIcon = if (state.sortMode == mode) {
+                                        { Icon(Icons.Rounded.Check, null, tint = Indigo400, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        showSortMenu = false
+                                        viewModel.setSortMode(mode)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // List / Gallery Grid toggle
+                    IconButton(
+                        onClick = { viewModel.toggleViewMode() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (state.viewMode == ViewMode.LIST) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
+                            contentDescription = if (state.viewMode == ViewMode.LIST) "Galeri Görünümü" else "Liste Görünümü",
+                            tint = if (state.viewMode == ViewMode.GRID) Indigo400 else Slate300,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
 
             if (state.isBusy) {
@@ -705,83 +803,195 @@ fun VaultScreen(
                 }
             }
 
-            // Content List
-            if (state.searchQuery.isNotBlank()) {
-                if (state.searchHits.isEmpty()) {
-                    EmptyMessage(
-                        title = "Sonuç bulunamadı",
-                        subtitle = "\"${state.searchQuery}\" ile eşleşen belge veya açıklama yok."
-                    )
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(state.searchHits, key = { it.item.path }) { hit ->
-                            FileItemCard(
-                                item = hit.item,
-                                localFile = remember(hit.item.path) { viewModel.getLocalFile(hit.item.path) },
-                                isNoteExpanded = hit.item.path in state.expandedNotePaths,
-                                selectionMode = selectionMode,
-                                isSelected = hit.item.path in selectedPaths,
-                                matchBadge = "%${hit.score} • ${hit.reason}",
-                                onOpen = {
-                                    if (selectionMode) toggleSelection(hit.item.path)
-                                    else onOpenFile(hit.item, visibleFiles)
-                                },
-                                onLongPress = { toggleSelection(hit.item.path) },
-                                onToggleNote = { viewModel.toggleNoteExpanded(hit.item.path) },
-                                onSaveNote = { viewModel.saveDescription(hit.item.path, it) },
-                                onRename = { itemToRename = hit.item },
-                                onMove = { itemToMove = hit.item },
-                                onSendToDesktop = { viewModel.uploadFileToDesktop(hit.item) },
-                                onDelete = { itemToDelete = hit.item }
-                            )
+            // Content Area (List or Pinch-to-Resize Gallery Grid)
+            val currentColumnsState by rememberUpdatedState(state.gridColumns)
+            val pinchModifier = Modifier.pointerInput(state.viewMode) {
+                if (state.viewMode != ViewMode.GRID) return@pointerInput
+                var accumulatedZoom = 1f
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    accumulatedZoom = 1f
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            val zoom = event.calculateZoom()
+                            if (zoom != 1f) {
+                                accumulatedZoom *= zoom
+                                val cols = currentColumnsState
+                                if (accumulatedZoom > 1.22f && cols > 2) {
+                                    viewModel.setGridColumns(cols - 1)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showColumnBadge = true
+                                    accumulatedZoom = 1f
+                                } else if (accumulatedZoom < 0.80f && cols < 5) {
+                                    viewModel.setGridColumns(cols + 1)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showColumnBadge = true
+                                    accumulatedZoom = 1f
+                                }
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
-                    }
+                    } while (event.changes.any { it.pressed })
                 }
-            } else {
-                val entries = state.currentEntries
-                if (entries.isEmpty() && !state.isLoading) {
-                    EmptyMessage(
-                        title = if (state.currentFolder.isEmpty()) "Belge Kasanız Henüz Boş" else "Bu Klasör Boş",
-                        subtitle = "Telefonunuzun galerisi taranmaz. Sağ alttaki + butonundan belge tarayın, kamerayla çekin veya sadece istediğiniz fotoğraf/PDF'leri bu klasöre ekleyin."
-                    )
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(entries, key = { it.path }) { entry ->
-                            if (entry.isDirectory) {
-                                FolderCard(
-                                    item = entry,
-                                    onOpen = { viewModel.navigateToFolder(entry.path) },
-                                    onRename = { itemToRename = entry },
-                                    onMove = { itemToMove = entry },
-                                    onDelete = { itemToDelete = entry }
-                                )
-                            } else {
-                                FileItemCard(
-                                    item = entry,
-                                    localFile = remember(entry.path) { viewModel.getLocalFile(entry.path) },
-                                    isNoteExpanded = entry.path in state.expandedNotePaths,
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (state.searchQuery.isNotBlank()) {
+                    if (state.searchHits.isEmpty()) {
+                        EmptyMessage(
+                            title = "Sonuç bulunamadı",
+                            subtitle = "\"${state.searchQuery}\" ile eşleşen belge veya açıklama yok."
+                        )
+                    } else if (state.viewMode == ViewMode.GRID) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(state.gridColumns),
+                            modifier = Modifier.fillMaxSize().then(pinchModifier),
+                            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            gridItems(state.searchHits, key = { it.item.path }) { hit ->
+                                FileGridTile(
+                                    item = hit.item,
+                                    localFile = remember(hit.item.path) { viewModel.getLocalFile(hit.item.path) },
+                                    columns = state.gridColumns,
                                     selectionMode = selectionMode,
-                                    isSelected = entry.path in selectedPaths,
+                                    isSelected = hit.item.path in selectedPaths,
                                     onOpen = {
-                                        if (selectionMode) toggleSelection(entry.path)
-                                        else onOpenFile(entry, visibleFiles)
+                                        if (selectionMode) toggleSelection(hit.item.path)
+                                        else onOpenFile(hit.item, visibleFiles)
                                     },
-                                    onLongPress = { toggleSelection(entry.path) },
-                                    onToggleNote = { viewModel.toggleNoteExpanded(entry.path) },
-                                    onSaveNote = { viewModel.saveDescription(entry.path, it) },
-                                    onRename = { itemToRename = entry },
-                                    onMove = { itemToMove = entry },
-                                    onSendToDesktop = { viewModel.uploadFileToDesktop(entry) },
-                                    onDelete = { itemToDelete = entry }
+                                    onLongPress = { toggleSelection(hit.item.path) }
                                 )
                             }
                         }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(state.searchHits, key = { it.item.path }) { hit ->
+                                FileItemCard(
+                                    item = hit.item,
+                                    localFile = remember(hit.item.path) { viewModel.getLocalFile(hit.item.path) },
+                                    isNoteExpanded = hit.item.path in state.expandedNotePaths,
+                                    selectionMode = selectionMode,
+                                    isSelected = hit.item.path in selectedPaths,
+                                    matchBadge = "%${hit.score} • ${hit.reason}",
+                                    onOpen = {
+                                        if (selectionMode) toggleSelection(hit.item.path)
+                                        else onOpenFile(hit.item, visibleFiles)
+                                    },
+                                    onLongPress = { toggleSelection(hit.item.path) },
+                                    onToggleNote = { viewModel.toggleNoteExpanded(hit.item.path) },
+                                    onSaveNote = { viewModel.saveDescription(hit.item.path, it) },
+                                    onRename = { itemToRename = hit.item },
+                                    onMove = { itemToMove = hit.item },
+                                    onSendToDesktop = { viewModel.uploadFileToDesktop(hit.item) },
+                                    onDelete = { itemToDelete = hit.item }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val entries = state.currentEntries
+                    if (entries.isEmpty() && !state.isLoading) {
+                        EmptyMessage(
+                            title = if (state.currentFolder.isEmpty()) "Belge Kasanız Henüz Boş" else "Bu Klasör Boş",
+                            subtitle = "Telefonunuzun galerisi taranmaz. Sağ alttaki + butonundan belge tarayın, kamerayla çekin veya sadece istediğiniz fotoğraf/PDF'leri bu klasöre ekleyin."
+                        )
+                    } else if (state.viewMode == ViewMode.GRID) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(state.gridColumns),
+                            modifier = Modifier.fillMaxSize().then(pinchModifier),
+                            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            gridItems(entries, key = { it.path }) { entry ->
+                                if (entry.isDirectory) {
+                                    FolderGridTile(
+                                        item = entry,
+                                        columns = state.gridColumns,
+                                        onOpen = { viewModel.navigateToFolder(entry.path) },
+                                        onLongPress = { itemToRename = entry }
+                                    )
+                                } else {
+                                    FileGridTile(
+                                        item = entry,
+                                        localFile = remember(entry.path) { viewModel.getLocalFile(entry.path) },
+                                        columns = state.gridColumns,
+                                        selectionMode = selectionMode,
+                                        isSelected = entry.path in selectedPaths,
+                                        onOpen = {
+                                            if (selectionMode) toggleSelection(entry.path)
+                                            else onOpenFile(entry, visibleFiles)
+                                        },
+                                        onLongPress = { toggleSelection(entry.path) }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(entries, key = { it.path }) { entry ->
+                                if (entry.isDirectory) {
+                                    FolderCard(
+                                        item = entry,
+                                        onOpen = { viewModel.navigateToFolder(entry.path) },
+                                        onRename = { itemToRename = entry },
+                                        onMove = { itemToMove = entry },
+                                        onDelete = { itemToDelete = entry }
+                                    )
+                                } else {
+                                    FileItemCard(
+                                        item = entry,
+                                        localFile = remember(entry.path) { viewModel.getLocalFile(entry.path) },
+                                        isNoteExpanded = entry.path in state.expandedNotePaths,
+                                        selectionMode = selectionMode,
+                                        isSelected = entry.path in selectedPaths,
+                                        onOpen = {
+                                            if (selectionMode) toggleSelection(entry.path)
+                                            else onOpenFile(entry, visibleFiles)
+                                        },
+                                        onLongPress = { toggleSelection(entry.path) },
+                                        onToggleNote = { viewModel.toggleNoteExpanded(entry.path) },
+                                        onSaveNote = { viewModel.saveDescription(entry.path, it) },
+                                        onRename = { itemToRename = entry },
+                                        onMove = { itemToMove = entry },
+                                        onSendToDesktop = { viewModel.uploadFileToDesktop(entry) },
+                                        onDelete = { itemToDelete = entry }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Floating column-count indicator while pinching in gallery view
+                AnimatedVisibility(
+                    visible = showColumnBadge && state.viewMode == ViewMode.GRID,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Slate900.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, Indigo400.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "Satırda ${state.gridColumns} belge",
+                            color = Slate100,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -922,13 +1132,25 @@ fun VaultScreen(
 
     pendingSavePdfUri?.let { uri ->
         val stamp = remember(uri) { SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) }
+        val pages = pendingScanPageUris
         SaveDocumentMetaDialog(
             title = "Taranan PDF'i Kasaya Kaydet",
             suggestedName = "Tarama_$stamp.pdf",
-            onDismiss = { pendingSavePdfUri = null },
+            onDismiss = {
+                pendingSavePdfUri = null
+                pendingScanPageUris = emptyList()
+            },
+            onCleanPages = if (pages.isNotEmpty()) {
+                {
+                    pendingSavePdfUri = null
+                    pendingScanPageUris = emptyList()
+                    onOpenScanCleanup(pages)
+                }
+            } else null,
             onConfirm = { docName, desc ->
                 val finalName = if (docName.lowercase(Locale.ROOT).endsWith(".pdf")) docName else "$docName.pdf"
                 pendingSavePdfUri = null
+                pendingScanPageUris = emptyList()
                 viewModel.importScannedUri(uri, finalName, desc)
             }
         )

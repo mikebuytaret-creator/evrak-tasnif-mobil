@@ -13,6 +13,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.omniexplorer.mobile.ui.screens.DesktopSyncScreen
 import com.omniexplorer.mobile.ui.screens.DocumentViewerScreen
+import com.omniexplorer.mobile.ui.screens.ScanCleanupScreen
 import com.omniexplorer.mobile.ui.screens.VaultScreen
 import com.omniexplorer.mobile.ui.theme.OmniExplorerTheme
 import com.omniexplorer.mobile.ui.viewmodel.VaultViewModel
@@ -37,8 +38,37 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenSync = {
                                 navController.navigate("sync")
+                            },
+                            onOpenScanCleanup = { pageUris ->
+                                viewModel.setPendingScanPages(pageUris)
+                                navController.navigate("scan_cleanup")
                             }
                         )
+                    }
+
+                    composable("scan_cleanup") {
+                        val pageUris = state.pendingScanPageUris
+                        if (pageUris.isNotEmpty()) {
+                            ScanCleanupScreen(
+                                pageUris = pageUris,
+                                onCancel = {
+                                    viewModel.clearPendingScanPages()
+                                    navController.popBackStack()
+                                },
+                                onExportCleanedFiles = { cleanedFiles ->
+                                    viewModel.savePdfFromCleanedFiles(
+                                        pageFiles = cleanedFiles,
+                                        docName = null,
+                                        description = null
+                                    )
+                                    navController.popBackStack()
+                                }
+                            )
+                        } else {
+                            LaunchedEffect(Unit) {
+                                navController.popBackStack()
+                            }
+                        }
                     }
 
                     composable("viewer") {

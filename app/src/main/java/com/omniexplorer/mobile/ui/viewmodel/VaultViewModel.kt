@@ -9,6 +9,8 @@ import com.omniexplorer.mobile.data.local.MetadataManager
 import com.omniexplorer.mobile.data.model.DesktopConnectionConfig
 import com.omniexplorer.mobile.data.model.FileItem
 import com.omniexplorer.mobile.data.model.SearchHit
+import com.omniexplorer.mobile.data.model.SortMode
+import com.omniexplorer.mobile.data.model.ViewMode
 import com.omniexplorer.mobile.data.model.WorkspaceResponse
 import com.omniexplorer.mobile.data.remote.DesktopSyncClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.time.Instant
+import java.util.Locale
 
 data class VaultUiState(
     val tree: List<FileItem> = emptyList(),
@@ -47,7 +51,13 @@ data class VaultUiState(
     val isTranslating: Boolean = false,
     val isTestingApiKey: Boolean = false,
     val apiKeyTestMessage: String? = null,
-    val apiKeyTestSuccess: Boolean? = null
+    val apiKeyTestSuccess: Boolean? = null,
+    // Sorting & Gallery View
+    val sortMode: SortMode = SortMode.DEFAULT,
+    val viewMode: ViewMode = ViewMode.LIST,
+    val gridColumns: Int = 3,
+    // Pending scanned JPEG pages for permanent manual cleanup/eraser
+    val pendingScanPageUris: List<Uri> = emptyList()
 ) {
     val allFolders: List<String>
         get() {
@@ -79,9 +89,55 @@ data class VaultUiState(
 
     val currentEntries: List<FileItem>
         get() {
-            if (currentFolder.isEmpty()) return tree
-            return findChildrenOfFolder(tree, currentFolder) ?: emptyList()
+            val raw = if (currentFolder.isEmpty()) tree
+            else findChildrenOfFolder(tree, currentFolder) ?: emptyList()
+            return sortEntries(raw, sortMode)
         }
+
+    private fun sortEntries(entries: List<FileItem>, mode: SortMode): List<FileItem> {
+        val trLocale = Locale("tr", "TR")
+        val folders = entries.filter { it.isDirectory }
+        val files = entries.filter { !it.isDirectory }
+
+        val sortedFolders = when (mode) {
+            SortMode.NAME_DESC -> folders.sortedByDescending { it.name.lowercase(trLocale) }
+            SortMode.DATE_DESC -> folders.sortedByDescending { parseMtimeMillis(it.mtime) }
+            SortMode.DATE_ASC -> folders.sortedBy { parseMtimeMillis(it.mtime) }
+            else -> folders.sortedBy { it.name.lowercase(trLocale) }
+        }
+
+        val sortedFiles = when (mode) {
+            SortMode.DEFAULT -> files.sortedBy { it.name.lowercase(trLocale) }
+            SortMode.NAME_DESC -> files.sortedByDescending { it.name.lowercase(trLocale) }
+            SortMode.DATE_DESC -> files.sortedByDescending { parseMtimeMillis(it.mtime) }
+            SortMode.DATE_ASC -> files.sortedBy { parseMtimeMillis(it.mtime) }
+            SortMode.SIZE_DESC -> files.sortedByDescending { it.size ?: 0L }
+            SortMode.SIZE_ASC -> files.sortedBy { it.size ?: 0L }
+            SortMode.TYPE -> files.sortedWith(
+                compareBy<FileItem>(
+                    {
+                        when {
+                            it.isPdfFile -> 0
+                            it.isImageFile -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.name.lowercase(trLocale) }
+                )
+            )
+        }
+
+        return sortedFolders + sortedFiles
+    }
+
+    private fun parseMtimeMillis(iso: String?): Long {
+        if (iso.isNullOrBlank()) return 0L
+        return try {
+            Instant.parse(iso).toEpochMilli()
+        } catch (_: Exception) {
+            0L
+        }
+    }
 
     val remoteCurrentEntries: List<FileItem>
         get() {
@@ -120,7 +176,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         VaultUiState(
             syncConfig = prefs.load(),
             hasApiKey = keyStore.hasApiKey(),
-            maskedApiKey = keyStore.getMaskedPreview()
+            maskedApiKey = keyStore.getMaskedPreview(),
+            sortMode = prefs.loadSortMode(),
+            viewMode = prefs.loadViewMode(),
+            gridColumns = prefs.loadGridColumns()
         )
     )
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -166,6 +225,58 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateToFolder(path: String) {
         _uiState.update { it.copy(currentFolder = MetadataManager.normalizeRelPath(path)) }
+    }
+
+    fun setSortMode(mode: SortMode) {
+        prefs.saveSortMode(mode)
+        _uiState.update { it.copy(sortMode = mode) }
+    }
+
+    fun setViewMode(mode: ViewMode) {
+        prefs.saveViewMode(mode)
+        _uiState.update { it.copy(viewMode = mode) }
+    }
+
+    fun toggleViewMode() {
+        val next = if (_uiState.value.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
+        setViewMode(next)
+    }
+
+    fun setGridColumns(columns: Int) {
+        val clamped = columns.coerceIn(2, 5)
+        if (clamped == _uiState.value.gridColumns) return
+        prefs.saveGridColumns(clamped)
+        _uiState.update { it.copy(gridColumns = clamped) }
+    }
+
+    fun setPendingScanPages(uris: List<Uri>) {
+        _uiState.update { it.copy(pendingScanPageUris = uris) }
+    }
+
+    fun clearPendingScanPages() {
+        _uiState.update { it.copy(pendingScanPageUris = emptyList()) }
+    }
+
+    fun savePdfFromCleanedFiles(
+        pageFiles: List<File>,
+        docName: String?,
+        description: String?
+    ) {
+        if (pageFiles.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val folder = _uiState.value.currentFolder
+            storage.buildPdfFromImageFiles(pageFiles, folder, docName, description)
+                .onSuccess {
+                    emitMessage("Temizlenmiş PDF kasaya kaydedildi.")
+                    refreshVault()
+                }
+                .onFailure {
+                    emitError(it.message ?: "PDF oluşturulamadı.")
+                }
+            pageFiles.forEach { runCatching { it.delete() } }
+            _uiState.update { it.copy(isBusy = false, pendingScanPageUris = emptyList()) }
+        }
     }
 
     fun navigateRemoteFolder(path: String) {
