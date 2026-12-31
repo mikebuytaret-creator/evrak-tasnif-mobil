@@ -35,11 +35,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
@@ -52,6 +54,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -182,9 +185,10 @@ fun DocumentViewerScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
 
+    val isTranslatable = currentFile.isPdfFile || currentFile.isImageFile
     val hasTranslation = currentFile.translation != null
-    val tabs = remember(hasTranslation) {
-        if (hasTranslation) listOf("Belge", "Açıklama", "TR Çeviri")
+    val tabs = remember(isTranslatable, hasTranslation) {
+        if (isTranslatable || hasTranslation) listOf("Belge", "Açıklama", "TR Çeviri")
         else listOf("Belge", "Açıklama")
     }
     val effectiveTab = selectedTab.coerceAtMost(tabs.lastIndex)
@@ -378,7 +382,13 @@ fun DocumentViewerScreen(
                 }
 
                 2 -> {
-                    currentFile.translation?.let { TranslationPanel(it) }
+                    TranslationPanel(
+                        translation = currentFile.translation,
+                        isTranslating = state.isTranslating,
+                        hasApiKey = state.hasApiKey,
+                        onTranslate = { viewModel.translateFile(currentFile) },
+                        onDeleteTranslation = { viewModel.deleteFileTranslation(currentFile) }
+                    )
                 }
             }
         }
@@ -673,7 +683,88 @@ private fun NoteEditorPanel(
 }
 
 @Composable
-private fun TranslationPanel(translation: DocumentTranslation) {
+private fun TranslationPanel(
+    translation: DocumentTranslation?,
+    isTranslating: Boolean,
+    hasApiKey: Boolean,
+    onTranslate: () -> Unit,
+    onDeleteTranslation: () -> Unit
+) {
+    if (isTranslating) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Emerald400)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Gemini AI belgeyi okuyor ve Türkçeye çeviriyor...",
+                    color = Slate100,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Resmi terimler, tarihler ve tutarlar çıkarılıyor.",
+                    color = Slate400,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        return
+    }
+
+    if (translation == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = Indigo400,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = "Henüz Türkçe Çeviri Yok",
+                    color = Slate100,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (hasApiKey) {
+                        "Belgeyi Gemini AI ile inceleyip özet, önemli bilgiler ve tam Türkçe çeviriyi .workspace_meta.json içine kaydedebilirsiniz."
+                    } else {
+                        "Bu özelliği kullanmak için ana ekrandaki Ayarlar (dişli) simgesinden Gemini API anahtarınızı ekleyin. Anahtar cihazınızda şifreli saklanır."
+                    },
+                    color = Slate400,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onTranslate,
+                    colors = ButtonDefaults.buttonColors(containerColor = Indigo500),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Translate, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Gemini AI ile Türkçeye Çevir")
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -681,6 +772,29 @@ private fun TranslationPanel(translation: DocumentTranslation) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onTranslate,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Yeniden Çevir", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = onDeleteTranslation,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Rounded.Delete, null, tint = Rose400, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sil", color = Rose400, fontSize = 12.sp)
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = Emerald950,
@@ -694,6 +808,14 @@ private fun TranslationPanel(translation: DocumentTranslation) {
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
+                if (!translation.model.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Model: ${translation.model}",
+                        color = Emerald400.copy(alpha = 0.75f),
+                        fontSize = 10.sp
+                    )
+                }
                 if (translation.summary.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(

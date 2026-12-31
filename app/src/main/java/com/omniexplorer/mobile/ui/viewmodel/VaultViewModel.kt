@@ -37,7 +37,17 @@ data class VaultUiState(
     val remoteWorkspace: WorkspaceResponse? = null,
     val remoteFolder: String = "",
     val isSyncLoading: Boolean = false,
-    val syncStatusText: String? = null
+    val syncStatusText: String? = null,
+    // Gemini AI (user-supplied, Android Keystore encrypted)
+    val hasApiKey: Boolean = false,
+    val maskedApiKey: String? = null,
+    val isAiSearching: Boolean = false,
+    val aiSearchActive: Boolean = false,
+    val aiSearchModel: String? = null,
+    val isTranslating: Boolean = false,
+    val isTestingApiKey: Boolean = false,
+    val apiKeyTestMessage: String? = null,
+    val apiKeyTestSuccess: Boolean? = null
 ) {
     val allFolders: List<String>
         get() {
@@ -103,9 +113,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val backupManager = app.backupManager
     private val prefs = app.syncPreferences
     private val syncClient = app.syncClient
+    private val keyStore = app.secureKeyStore
+    private val aiClient = app.geminiAiClient
 
     private val _uiState = MutableStateFlow(
-        VaultUiState(syncConfig = prefs.load())
+        VaultUiState(
+            syncConfig = prefs.load(),
+            hasApiKey = keyStore.hasApiKey(),
+            maskedApiKey = keyStore.getMaskedPreview()
+        )
     )
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
 
@@ -119,8 +135,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val (tree, count) = storage.scanVault()
             val (_, sizeBytes) = backupManager.getVaultStats()
             _uiState.update { state ->
-                val hits = if (state.searchQuery.isNotBlank()) {
+                val hits = if (state.searchQuery.isNotBlank() && !state.aiSearchActive) {
                     storage.searchLocal(tree, state.searchQuery)
+                } else if (state.aiSearchActive) {
+                    val byPath = storage.flattenFiles(tree).associateBy { it.path }
+                    state.searchHits.mapNotNull { h -> byPath[h.item.path]?.let { h.copy(item = it) } }
                 } else emptyList()
                 val allFlattened = storage.flattenFiles(tree)
                 val updatedSelected = state.selectedFile?.let { sel ->
@@ -156,7 +175,198 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun onSearchQueryChanged(query: String) {
         _uiState.update { state ->
             val hits = if (query.isNotBlank()) storage.searchLocal(state.tree, query) else emptyList()
-            state.copy(searchQuery = query, searchHits = hits)
+            state.copy(
+                searchQuery = query,
+                searchHits = hits,
+                aiSearchActive = false,
+                aiSearchModel = null
+            )
+        }
+    }
+
+    // --- Gemini AI (Keystore-encrypted key, never embedded in APK) ---
+
+    fun saveApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        val ok = keyStore.saveApiKey(clean)
+        if (ok) {
+            _uiState.update {
+                it.copy(
+                    hasApiKey = keyStore.hasApiKey(),
+                    maskedApiKey = keyStore.getMaskedPreview(),
+                    apiKeyTestMessage = null,
+                    apiKeyTestSuccess = null
+                )
+            }
+            emitMessage(if (clean.isEmpty()) "API anahtarı silindi." else "API anahtarı şifreli olarak kaydedildi.")
+        } else {
+            emitError("API anahtarı kaydedilemedi.")
+        }
+    }
+
+    fun clearApiKey() {
+        keyStore.clearApiKey()
+        _uiState.update {
+            it.copy(
+                hasApiKey = false,
+                maskedApiKey = null,
+                aiSearchActive = false,
+                aiSearchModel = null,
+                apiKeyTestMessage = null,
+                apiKeyTestSuccess = null
+            )
+        }
+        emitMessage("API anahtarı cihazdan kaldırıldı.")
+    }
+
+    fun clearApiKeyTestStatus() {
+        _uiState.update { it.copy(apiKeyTestMessage = null, apiKeyTestSuccess = null) }
+    }
+
+    fun testApiKey(candidateKey: String? = null) {
+        val effectiveKey = candidateKey?.trim()?.takeIf { it.isNotBlank() } ?: keyStore.getApiKey()
+        if (effectiveKey.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    apiKeyTestMessage = "Lütfen önce bir Gemini API anahtarı girin.",
+                    apiKeyTestSuccess = false
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingApiKey = true, apiKeyTestMessage = "Bağlantı test ediliyor...", apiKeyTestSuccess = null) }
+            aiClient.testConnection(effectiveKey)
+                .onSuccess { model ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingApiKey = false,
+                            apiKeyTestMessage = "Bağlantı başarılı! ($model)",
+                            apiKeyTestSuccess = true
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTestingApiKey = false,
+                            apiKeyTestMessage = err.message ?: "Bağlantı hatası.",
+                            apiKeyTestSuccess = false
+                        )
+                    }
+                }
+        }
+    }
+
+    fun runAiSearch() {
+        val query = _uiState.value.searchQuery.trim()
+        if (query.isEmpty()) {
+            emitError("Önce arama kutusuna ne aradığınızı yazın.")
+            return
+        }
+        val apiKey = keyStore.getApiKey()
+        if (apiKey.isNullOrBlank()) {
+            val localHits = storage.searchLocal(_uiState.value.tree, query)
+            _uiState.update {
+                it.copy(searchHits = localHits, aiSearchActive = false, aiSearchModel = null)
+            }
+            emitError("AI arama için üstteki Ayarlar simgesinden Gemini API anahtarınızı ekleyin. Şu an yerel arama gösteriliyor.")
+            return
+        }
+        val allFiles = _uiState.value.allFiles
+        if (allFiles.isEmpty()) {
+            emitMessage("Kasada henüz belge yok.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAiSearching = true) }
+            aiClient.aiSearch(apiKey, query, allFiles)
+                .onSuccess { outcome ->
+                    _uiState.update {
+                        it.copy(
+                            isAiSearching = false,
+                            searchHits = outcome.hits,
+                            aiSearchActive = true,
+                            aiSearchModel = outcome.model
+                        )
+                    }
+                    if (outcome.hits.isEmpty()) {
+                        emitMessage("Gemini AI alakalı bir belge bulamadı.")
+                    } else {
+                        emitMessage("Gemini AI ile ${outcome.hits.size} eşleşme bulundu (${outcome.model}).")
+                    }
+                }
+                .onFailure { err ->
+                    val localHits = storage.searchLocal(_uiState.value.tree, query)
+                    _uiState.update {
+                        it.copy(
+                            isAiSearching = false,
+                            searchHits = localHits,
+                            aiSearchActive = false,
+                            aiSearchModel = null
+                        )
+                    }
+                    emitError("AI hatası, yerel arama devrede: ${err.message}")
+                }
+        }
+    }
+
+    fun switchToLocalSearch() {
+        _uiState.update { state ->
+            val hits = if (state.searchQuery.isNotBlank()) storage.searchLocal(state.tree, state.searchQuery) else emptyList()
+            state.copy(searchHits = hits, aiSearchActive = false, aiSearchModel = null)
+        }
+    }
+
+    fun translateFile(item: FileItem) {
+        val apiKey = keyStore.getApiKey()
+        if (apiKey.isNullOrBlank()) {
+            emitError("Çeviri için ana ekrandaki Ayarlar simgesinden Gemini API anahtarınızı ekleyin.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTranslating = true) }
+            val localFile = storage.getFile(item.path)
+            aiClient.translateDocument(apiKey, localFile, item.mimeType)
+                .onSuccess { translation ->
+                    storage.metadataManager.updateTranslation(item.path, translation)
+                    _uiState.update { state ->
+                        val updatedSelected = if (state.selectedFile?.path == item.path) {
+                            state.selectedFile.copy(translation = translation)
+                        } else state.selectedFile
+                        val updatedViewerFiles = state.viewerFiles.map { f ->
+                            if (f.path == item.path) f.copy(translation = translation) else f
+                        }
+                        state.copy(
+                            isTranslating = false,
+                            selectedFile = updatedSelected,
+                            viewerFiles = updatedViewerFiles
+                        )
+                    }
+                    emitMessage("Belge Türkçeye çevrildi ve .workspace_meta.json içine kaydedildi.")
+                    refreshVault()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isTranslating = false) }
+                    emitError("Çeviri hatası: ${err.message}")
+                }
+        }
+    }
+
+    fun deleteFileTranslation(item: FileItem) {
+        viewModelScope.launch {
+            storage.metadataManager.deleteTranslation(item.path)
+            _uiState.update { state ->
+                val updatedSelected = if (state.selectedFile?.path == item.path) {
+                    state.selectedFile.copy(translation = null)
+                } else state.selectedFile
+                val updatedViewerFiles = state.viewerFiles.map { f ->
+                    if (f.path == item.path) f.copy(translation = null) else f
+                }
+                state.copy(selectedFile = updatedSelected, viewerFiles = updatedViewerFiles)
+            }
+            emitMessage("Çeviri silindi.")
+            refreshVault()
         }
     }
 

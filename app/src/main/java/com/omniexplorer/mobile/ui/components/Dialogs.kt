@@ -16,12 +16,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.RestorePage
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -35,11 +44,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omniexplorer.mobile.ui.theme.Amber400
 import com.omniexplorer.mobile.ui.theme.Emerald400
 import com.omniexplorer.mobile.ui.theme.Emerald500
+import com.omniexplorer.mobile.ui.theme.Indigo400
 import com.omniexplorer.mobile.ui.theme.Indigo500
 import com.omniexplorer.mobile.ui.theme.Rose400
 import com.omniexplorer.mobile.ui.theme.Slate100
@@ -344,6 +356,191 @@ fun BackupRestoreDialog(
                     Icon(Icons.Rounded.RestorePage, null, tint = Emerald400, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("ZIP Yedekten Geri Yükle", color = Slate100)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Kapat") }
+        }
+    )
+}
+
+@Composable
+fun AiSettingsDialog(
+    hasApiKey: Boolean,
+    maskedApiKey: String?,
+    isTesting: Boolean,
+    testMessage: String?,
+    testSuccess: Boolean?,
+    onDismiss: () -> Unit,
+    onSaveKey: (String) -> Unit,
+    onTestKey: (String?) -> Unit,
+    onClearKey: () -> Unit
+) {
+    var apiKeyInput by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = Indigo400)
+                Text("Yapay Zeka (Gemini) Ayarları")
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Slate800,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Security,
+                            null,
+                            tint = Emerald400,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Anahtar APK içine gömülmez. Android Keystore (AES-256) ile yalnızca bu cihazda şifreli saklanır; ZIP ve bulut yedeklerine dahil edilmez.",
+                            color = Slate300,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
+                if (hasApiKey && maskedApiKey != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            null,
+                            tint = Emerald400,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Kayıtlı anahtar: $maskedApiKey",
+                            color = Emerald400,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Durum: Anahtar eklenmemiş (yerel arama devrede).",
+                        color = Slate400,
+                        fontSize = 12.sp
+                    )
+                }
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = {
+                        Text(if (hasApiKey) "Yeni Gemini API Anahtarı (Değiştirmek için)" else "Gemini API Anahtarı")
+                    },
+                    placeholder = { Text("AIza...") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showKey) "Gizle" else "Göster"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!testMessage.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        when {
+                            isTesting -> CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = Indigo400
+                            )
+                            testSuccess == true -> Icon(
+                                Icons.Rounded.CheckCircle,
+                                null,
+                                tint = Emerald400,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            testSuccess == false -> Icon(
+                                Icons.Rounded.Error,
+                                null,
+                                tint = Rose400,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = testMessage,
+                            color = when (testSuccess) {
+                                true -> Emerald400
+                                false -> Rose400
+                                null -> Slate300
+                            },
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onTestKey(apiKeyInput.takeIf { it.isNotBlank() }) },
+                        enabled = !isTesting && (apiKeyInput.isNotBlank() || hasApiKey),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Test Et", fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (apiKeyInput.isNotBlank()) {
+                                onSaveKey(apiKeyInput)
+                                apiKeyInput = ""
+                            }
+                        },
+                        enabled = apiKeyInput.isNotBlank(),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Indigo500),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Kaydet", fontSize = 12.sp)
+                    }
+                }
+
+                if (hasApiKey) {
+                    TextButton(
+                        onClick = onClearKey,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(Icons.Rounded.Delete, null, tint = Rose400, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Kayıtlı Anahtarı Sil", color = Rose400, fontSize = 12.sp)
+                    }
                 }
             }
         },

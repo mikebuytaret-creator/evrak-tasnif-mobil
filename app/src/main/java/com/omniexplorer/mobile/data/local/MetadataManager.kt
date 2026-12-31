@@ -147,6 +147,37 @@ class MetadataManager(private val vaultRoot: File) {
     }
 
     @Synchronized
+    fun updateTranslation(relPath: String, translation: DocumentTranslation): FileMetadataRecord {
+        val cleanPath = normalizeRelPath(relPath)
+        val data = loadMetadata()
+        val file = File(vaultRoot, cleanPath)
+        val fp = computeFingerprint(file)
+        val now = Instant.now().toString()
+
+        val existing = data.files[cleanPath]
+        val updated = if (existing == null) {
+            FileMetadataRecord(
+                id = UUID.randomUUID().toString(),
+                path = cleanPath,
+                name = cleanPath.substringAfterLast('/'),
+                description = "",
+                fingerprint = fp,
+                updatedAt = now,
+                translation = translation
+            )
+        } else {
+            existing.copy(
+                fingerprint = fp.ifEmpty { existing.fingerprint },
+                updatedAt = now,
+                translation = translation
+            )
+        }
+        data.files[cleanPath] = updated
+        saveMetadata(data)
+        return updated
+    }
+
+    @Synchronized
     fun deleteTranslation(relPath: String) {
         val cleanPath = normalizeRelPath(relPath)
         val data = loadMetadata()

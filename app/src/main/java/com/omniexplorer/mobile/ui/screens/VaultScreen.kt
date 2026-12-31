@@ -31,9 +31,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Wifi
@@ -77,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +90,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.AiSettingsDialog
 import com.omniexplorer.mobile.ui.components.BackupRestoreDialog
 import com.omniexplorer.mobile.ui.components.ConfirmBulkDeleteDialog
 import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
@@ -128,6 +134,7 @@ fun VaultScreen(
     var fabExpanded by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var showAiSettingsDialog by remember { mutableStateOf(false) }
     var itemToRename by remember { mutableStateOf<FileItem?>(null) }
     var itemToMove by remember { mutableStateOf<FileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<FileItem?>(null) }
@@ -409,6 +416,24 @@ fun VaultScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showAiSettingsDialog = true }) {
+                            Box {
+                                Icon(
+                                    Icons.Rounded.Settings,
+                                    contentDescription = "AI Ayarları",
+                                    tint = if (state.hasApiKey) Indigo400 else Slate300
+                                )
+                                if (state.hasApiKey) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.TopEnd),
+                                        shape = CircleShape,
+                                        color = Emerald500
+                                    ) {}
+                                }
+                            }
+                        }
                         IconButton(onClick = { showBackupDialog = true }) {
                             Icon(
                                 Icons.Rounded.Archive,
@@ -559,22 +584,53 @@ fun VaultScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            // Search Bar (Turkish character-tolerant across filename, notes, translations)
+            // Search Bar (Local Turkish fuzzy search + on-demand Gemini AI semantic search)
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = viewModel::onSearchQueryChanged,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                placeholder = { Text("Belge adı, açıklama veya çeviri ara...", fontSize = 13.sp) },
+                placeholder = { Text("Belge ara veya AI'a sor (örn: mart kirası)...", fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Slate400) },
                 trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
-                            Icon(Icons.Rounded.Close, null, tint = Slate400)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    if (state.hasApiKey) viewModel.runAiSearch()
+                                    else showAiSettingsDialog = true
+                                },
+                                enabled = !state.isAiSearching
+                            ) {
+                                if (state.isAiSearching) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Indigo400
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.AutoAwesome,
+                                        contentDescription = "Gemini AI ile Ara",
+                                        tint = if (state.hasApiKey) Indigo400 else Slate400
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
+                                Icon(Icons.Rounded.Close, null, tint = Slate400)
+                            }
                         }
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (state.hasApiKey && state.searchQuery.isNotBlank()) {
+                            viewModel.runAiSearch()
+                        }
+                    }
+                ),
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -586,6 +642,47 @@ fun VaultScreen(
                     unfocusedTextColor = Slate100
                 )
             )
+
+            // Active AI search badge
+            if (state.searchQuery.isNotBlank() && (state.aiSearchActive || state.isAiSearching)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Indigo500.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Indigo500.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = Indigo400, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = if (state.isAiSearching) "Gemini AI belgeleri analiz ediyor..."
+                                else "Gemini AI sonuçları • ${state.aiSearchModel.orEmpty()}",
+                                color = Slate100,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (!state.isAiSearching) {
+                            Text(
+                                text = "Yerel",
+                                color = Indigo400,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { viewModel.switchToLocalSearch() }
+                            )
+                        }
+                    }
+                }
+            }
 
             // Folder Breadcrumb Navigation
             if (state.searchQuery.isBlank()) {
@@ -704,6 +801,23 @@ fun VaultScreen(
             onImportZip = {
                 importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
             }
+        )
+    }
+
+    if (showAiSettingsDialog) {
+        AiSettingsDialog(
+            hasApiKey = state.hasApiKey,
+            maskedApiKey = state.maskedApiKey,
+            isTesting = state.isTestingApiKey,
+            testMessage = state.apiKeyTestMessage,
+            testSuccess = state.apiKeyTestSuccess,
+            onDismiss = {
+                showAiSettingsDialog = false
+                viewModel.clearApiKeyTestStatus()
+            },
+            onSaveKey = { viewModel.saveApiKey(it) },
+            onTestKey = { viewModel.testApiKey(it) },
+            onClearKey = { viewModel.clearApiKey() }
         )
     }
 
