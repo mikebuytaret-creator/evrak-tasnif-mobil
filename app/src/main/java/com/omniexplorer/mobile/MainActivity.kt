@@ -31,8 +31,8 @@ class MainActivity : ComponentActivity() {
                     composable("vault") {
                         VaultScreen(
                             viewModel = viewModel,
-                            onOpenFile = { file ->
-                                viewModel.selectFile(file)
+                            onOpenFile = { file, siblings ->
+                                viewModel.openFile(file, siblings)
                                 navController.navigate("viewer")
                             },
                             onOpenSync = {

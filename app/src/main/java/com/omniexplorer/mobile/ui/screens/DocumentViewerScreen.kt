@@ -6,10 +6,14 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -76,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +96,7 @@ import com.omniexplorer.mobile.data.model.FileItem
 import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
 import com.omniexplorer.mobile.ui.components.TextInputDialog
 import com.omniexplorer.mobile.ui.components.formatFileSize
+import com.omniexplorer.mobile.ui.components.splitFileName
 import com.omniexplorer.mobile.ui.theme.Emerald400
 import com.omniexplorer.mobile.ui.theme.Emerald500
 import com.omniexplorer.mobile.ui.theme.Emerald950
@@ -107,7 +115,41 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Custom gesture handler that only consumes touch events when pinching (2+ fingers)
+ * or panning while zoomed in (> 1x). At 1x scale, single-finger drags pass through
+ * cleanly to HorizontalPager (left/right document swipe) and LazyColumn (PDF scroll).
+ */
+private fun Modifier.pinchAndPanWhenZoomed(
+    scaleProvider: () -> Float,
+    minScale: Float = 1f,
+    onTransform: (zoom: Float, pan: Offset) -> Unit
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        do {
+            val event = awaitPointerEvent()
+            val pressedCount = event.changes.count { it.pressed }
+            val currentScale = scaleProvider()
+            if (pressedCount >= 2) {
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                if (zoomChange != 1f || panChange != Offset.Zero) {
+                    onTransform(zoomChange, panChange)
+                }
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+            } else if (currentScale > minScale + 0.01f && pressedCount == 1) {
+                val panChange = event.calculatePan()
+                if (panChange != Offset.Zero) {
+                    onTransform(1f, panChange)
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DocumentViewerScreen(
     file: FileItem,
@@ -117,20 +159,50 @@ fun DocumentViewerScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val currentFile = state.selectedFile ?: file
+
+    val files = remember(state.viewerFiles, file) {
+        if (state.viewerFiles.isNotEmpty()) state.viewerFiles else listOf(file)
+    }
+
+    val initialPageIndex = remember {
+        files.indexOfFirst { it.path == (state.selectedFile?.path ?: file.path) }.coerceAtLeast(0)
+    }
+
+    val pagerState = rememberPagerState(
+        initialPage = initialPageIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)),
+        pageCount = { files.size }
+    )
+
+    val safeIndex = pagerState.currentPage.coerceIn(0, (files.size - 1).coerceAtLeast(0))
+    val currentFile = files[safeIndex]
     val localFile = remember(currentFile.path) { viewModel.getLocalFile(currentFile.path) }
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var isCurrentPageZoomed by remember { mutableStateOf(false) }
+
     val hasTranslation = currentFile.translation != null
     val tabs = remember(hasTranslation) {
         if (hasTranslation) listOf("Belge", "Açıklama", "TR Çeviri")
         else listOf("Belge", "Açıklama")
     }
+    val effectiveTab = selectedTab.coerceAtMost(tabs.lastIndex)
+
+    // Keep ViewModel selectedFile synchronized when swiping left/right
+    LaunchedEffect(pagerState.currentPage, files.size) {
+        val active = files.getOrNull(pagerState.currentPage.coerceIn(0, (files.size - 1).coerceAtLeast(0)))
+        if (active != null && state.selectedFile?.path != active.path) {
+            viewModel.selectFile(active)
+        }
+        isCurrentPageZoomed = false
+        if (selectedTab > tabs.lastIndex) {
+            selectedTab = 0
+        }
+    }
 
     BackHandler(enabled = true) {
-        if (selectedTab != 0) selectedTab = 0 else onBack()
+        if (effectiveTab != 0) selectedTab = 0 else onBack()
     }
 
     LaunchedEffect(state.message) {
@@ -189,8 +261,9 @@ fun DocumentViewerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val counterText = if (files.size > 1) "${safeIndex + 1}/${files.size} • " else ""
                         Text(
-                            text = "${currentFile.path} • ${formatFileSize(currentFile.size)}",
+                            text = "$counterText${formatFileSize(currentFile.size)}",
                             fontSize = 11.sp,
                             color = Slate400,
                             maxLines = 1,
@@ -229,11 +302,11 @@ fun DocumentViewerScreen(
                 .padding(paddingValues)
         ) {
             TabRow(
-                selectedTabIndex = selectedTab.coerceAtMost(tabs.lastIndex),
+                selectedTabIndex = effectiveTab,
                 containerColor = Slate900,
                 contentColor = Indigo400,
                 indicator = { positions ->
-                    val idx = selectedTab.coerceAtMost(positions.lastIndex)
+                    val idx = effectiveTab.coerceAtMost(positions.lastIndex)
                     TabRowDefaults.SecondaryIndicator(
                         modifier = Modifier.tabIndicatorOffset(positions[idx]),
                         color = if (idx == 2) Emerald400 else Indigo500
@@ -242,7 +315,7 @@ fun DocumentViewerScreen(
             ) {
                 tabs.forEachIndexed { idx, label ->
                     Tab(
-                        selected = selectedTab == idx,
+                        selected = effectiveTab == idx,
                         onClick = { selectedTab = idx },
                         text = {
                             Row(
@@ -254,7 +327,7 @@ fun DocumentViewerScreen(
                                 }
                                 Text(
                                     label,
-                                    color = if (selectedTab == idx) {
+                                    color = if (effectiveTab == idx) {
                                         if (idx == 2) Emerald400 else Slate100
                                     } else Slate400,
                                     fontSize = 13.sp,
@@ -266,12 +339,33 @@ fun DocumentViewerScreen(
                 }
             }
 
-            when (selectedTab) {
+            when (effectiveTab) {
                 0 -> {
-                    when {
-                        currentFile.isPdfFile -> NativePdfViewer(localFile)
-                        currentFile.isImageFile -> ZoomableImageViewer(localFile)
-                        else -> UnsupportedFileBox(currentFile.name, onShare = ::shareFile)
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        userScrollEnabled = !isCurrentPageZoomed,
+                        key = { idx -> files.getOrNull(idx)?.path ?: "empty_$idx" }
+                    ) { pageIndex ->
+                        val pageFile = files.getOrNull(pageIndex) ?: return@HorizontalPager
+                        val pageLocalFile = remember(pageFile.path) { viewModel.getLocalFile(pageFile.path) }
+                        val isActivePage = pageIndex == safeIndex
+
+                        when {
+                            pageFile.isPdfFile -> NativePdfViewer(
+                                file = pageLocalFile,
+                                onZoomChanged = { zoomed ->
+                                    if (isActivePage) isCurrentPageZoomed = zoomed
+                                }
+                            )
+                            pageFile.isImageFile -> ZoomableImageViewer(
+                                file = pageLocalFile,
+                                onZoomChanged = { zoomed ->
+                                    if (isActivePage) isCurrentPageZoomed = zoomed
+                                }
+                            )
+                            else -> UnsupportedFileBox(pageFile.name, onShare = ::shareFile)
+                        }
                     }
                 }
 
@@ -291,15 +385,18 @@ fun DocumentViewerScreen(
     }
 
     if (showRenameDialog) {
+        val (baseName, extension) = remember(currentFile.name) { splitFileName(currentFile.name) }
         TextInputDialog(
             title = "Belgeyi Yeniden Adlandır",
-            label = "Yeni Ad",
-            initialValue = currentFile.name,
+            label = "Belge Adı",
+            initialValue = baseName,
+            suffixText = extension.ifEmpty { null },
+            helperText = if (extension.isNotEmpty()) "Uzantı ($extension) otomatik korunur." else null,
             confirmText = "Değiştir",
             onDismiss = { showRenameDialog = false },
-            onConfirm = { newName ->
+            onConfirm = { newBaseName ->
                 showRenameDialog = false
-                viewModel.renameItem(currentFile, newName)
+                viewModel.renameItem(currentFile, newBaseName)
             }
         )
     }
@@ -317,12 +414,19 @@ fun DocumentViewerScreen(
 }
 
 @Composable
-private fun NativePdfViewer(file: File) {
+private fun NativePdfViewer(
+    file: File,
+    onZoomChanged: (Boolean) -> Unit
+) {
     var pageBitmaps by remember(file.absolutePath) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var isLoading by remember(file.absolutePath) { mutableStateOf(true) }
     var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
+    var offset by remember(file.absolutePath) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(scale) {
+        onZoomChanged(scale > 1.01f)
+    }
 
     DisposableEffect(file.absolutePath) {
         onDispose {
@@ -367,12 +471,13 @@ private fun NativePdfViewer(file: File) {
         modifier = Modifier
             .fillMaxSize()
             .background(Slate950)
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 3.5f)
-                    scale = nextScale
-                    offset = if (nextScale > 1f) offset + pan else Offset.Zero
-                }
+            .pinchAndPanWhenZoomed(
+                scaleProvider = { scale },
+                minScale = 1f
+            ) { zoom, pan ->
+                val nextScale = (scale * zoom).coerceIn(1f, 3.5f)
+                scale = nextScale
+                offset = if (nextScale > 1.01f) offset + pan else Offset.Zero
             }
     ) {
         when {
@@ -408,7 +513,8 @@ private fun NativePdfViewer(file: File) {
                             translationY = offset.y
                         },
                     contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    userScrollEnabled = scale <= 1.01f
                 ) {
                     itemsIndexed(pageBitmaps) { index, bitmap ->
                         Column {
@@ -442,10 +548,17 @@ private fun NativePdfViewer(file: File) {
 }
 
 @Composable
-private fun ZoomableImageViewer(file: File) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var rotation by remember { mutableFloatStateOf(0f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+private fun ZoomableImageViewer(
+    file: File,
+    onZoomChanged: (Boolean) -> Unit
+) {
+    var scale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
+    var rotation by remember(file.absolutePath) { mutableFloatStateOf(0f) }
+    var offset by remember(file.absolutePath) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(scale) {
+        onZoomChanged(scale > 1.01f)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -453,12 +566,13 @@ private fun ZoomableImageViewer(file: File) {
                 .weight(1f)
                 .fillMaxWidth()
                 .background(Slate950)
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                        scale = nextScale
-                        offset = if (nextScale > 1f) offset + pan else Offset.Zero
-                    }
+                .pinchAndPanWhenZoomed(
+                    scaleProvider = { scale },
+                    minScale = 1f
+                ) { zoom, pan ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                    scale = nextScale
+                    offset = if (nextScale > 1.01f) offset + pan else Offset.Zero
                 },
             contentAlignment = Alignment.Center
         ) {

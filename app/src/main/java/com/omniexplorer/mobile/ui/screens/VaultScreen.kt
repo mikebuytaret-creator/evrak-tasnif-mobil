@@ -2,6 +2,7 @@ package com.omniexplorer.mobile.ui.screens
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,11 +37,16 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +54,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -78,12 +86,14 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.omniexplorer.mobile.data.model.FileItem
 import com.omniexplorer.mobile.ui.components.BackupRestoreDialog
+import com.omniexplorer.mobile.ui.components.ConfirmBulkDeleteDialog
 import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
 import com.omniexplorer.mobile.ui.components.FileItemCard
 import com.omniexplorer.mobile.ui.components.FolderCard
 import com.omniexplorer.mobile.ui.components.MoveItemDialog
 import com.omniexplorer.mobile.ui.components.SaveDocumentMetaDialog
 import com.omniexplorer.mobile.ui.components.TextInputDialog
+import com.omniexplorer.mobile.ui.components.splitFileName
 import com.omniexplorer.mobile.ui.theme.Amber400
 import com.omniexplorer.mobile.ui.theme.Emerald400
 import com.omniexplorer.mobile.ui.theme.Emerald500
@@ -108,7 +118,7 @@ import java.util.Locale
 @Composable
 fun VaultScreen(
     viewModel: VaultViewModel,
-    onOpenFile: (FileItem) -> Unit,
+    onOpenFile: (FileItem, List<FileItem>) -> Unit,
     onOpenSync: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -122,9 +132,66 @@ fun VaultScreen(
     var itemToMove by remember { mutableStateOf<FileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<FileItem?>(null) }
 
+    // Multi-select state
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    val selectionMode = selectedPaths.isNotEmpty()
+
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingSaveFile by remember { mutableStateOf<File?>(null) }
     var pendingSavePdfUri by remember { mutableStateOf<Uri?>(null) }
+
+    val visibleFiles = remember(state.searchQuery, state.searchHits, state.currentEntries) {
+        if (state.searchQuery.isNotBlank()) state.searchHits.map { it.item }
+        else state.currentEntries.filter { !it.isDirectory }
+    }
+    val selectedItems = remember(selectedPaths, visibleFiles, state.tree) {
+        val byPath = state.allFiles.associateBy { it.path }
+        selectedPaths.mapNotNull { byPath[it] }
+    }
+
+    fun toggleSelection(path: String) {
+        selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
+    }
+
+    fun shareMultipleFiles(items: List<FileItem>) {
+        if (items.isEmpty()) return
+        try {
+            val uris = ArrayList(items.mapNotNull { item ->
+                val f = viewModel.getLocalFile(item.path)
+                if (f.exists()) {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                } else null
+            })
+            if (uris.isEmpty()) {
+                android.widget.Toast.makeText(context, "Paylaşılacak dosya bulunamadı.", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            val intent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = items.first().mimeType ?: "*/*"
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val distinctMimes = items.map { it.mimeType ?: "*/*" }.distinct()
+                val commonMime = if (distinctMimes.size == 1) distinctMimes.first() else "*/*"
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = commonMime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            context.startActivity(Intent.createChooser(intent, "${uris.size} Belgeyi Paylaş"))
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "Paylaşılamadı: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(state.currentFolder) {
+        selectedPaths = emptySet()
+    }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -141,9 +208,10 @@ fun VaultScreen(
 
     // Intercept Android Back button so it steps back instead of exiting the app
     BackHandler(
-        enabled = fabExpanded || state.searchQuery.isNotEmpty() || state.currentFolder.isNotEmpty()
+        enabled = selectionMode || fabExpanded || state.searchQuery.isNotEmpty() || state.currentFolder.isNotEmpty()
     ) {
         when {
+            selectionMode -> selectedPaths = emptySet()
             fabExpanded -> fabExpanded = false
             state.searchQuery.isNotEmpty() -> viewModel.onSearchQueryChanged("")
             state.currentFolder.isNotEmpty() -> {
@@ -264,131 +332,224 @@ fun VaultScreen(
         containerColor = Slate950,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Slate900,
-                    titleContentColor = Slate100
-                ),
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            modifier = Modifier.size(32.dp),
-                            shape = RoundedCornerShape(8.dp),
-                            color = Indigo500
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Rounded.FolderSpecial,
-                                    contentDescription = null,
-                                    tint = Slate100,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+            if (selectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Indigo500.copy(alpha = 0.22f),
+                        titleContentColor = Slate100
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = { selectedPaths = emptySet() }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Seçimi Kapat", tint = Slate100)
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "OmniExplorer",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Slate100
-                            )
-                            Text(
-                                "İzole Kasa • ${state.totalFiles} belge",
-                                fontSize = 11.sp,
-                                color = Slate400
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showBackupDialog = true }) {
-                        Icon(
-                            Icons.Rounded.Archive,
-                            contentDescription = "Yedekle / Geri Yükle",
-                            tint = Slate300
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedItems.size} belge seçildi",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Slate100
                         )
-                    }
-                    IconButton(onClick = { showNewFolderDialog = true }) {
-                        Icon(
-                            Icons.Rounded.CreateNewFolder,
-                            contentDescription = "Yeni Klasör",
-                            tint = Slate300
-                        )
-                    }
-                    IconButton(onClick = onOpenSync) {
-                        Box {
-                            Icon(
-                                Icons.Rounded.Wifi,
-                                contentDescription = "Bilgisayara Bağlan",
-                                tint = if (state.isConnected) Emerald400 else Slate300
-                            )
-                            if (state.isConnected) {
-                                Surface(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .align(Alignment.TopEnd),
-                                    shape = CircleShape,
-                                    color = Emerald500
-                                ) {}
-                            }
-                        }
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                AnimatedVisibility(visible = fabExpanded) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    ) {
-                        FabMiniAction(
-                            label = "Belge Tara (PDF)",
-                            icon = Icons.Rounded.DocumentScanner,
-                            tint = Emerald400,
-                            onClick = { launchDocumentScanner() }
-                        )
-                        FabMiniAction(
-                            label = "Kamera (Özel Kasa)",
-                            icon = Icons.Rounded.CameraAlt,
-                            tint = Rose400,
-                            onClick = { launchCamera() }
-                        )
-                        FabMiniAction(
-                            label = "Galeriden Fotoğraf Seç",
-                            icon = Icons.Rounded.PhotoLibrary,
-                            tint = Purple400,
+                    },
+                    actions = {
+                        val allVisibleSelected = visibleFiles.isNotEmpty() && visibleFiles.all { it.path in selectedPaths }
+                        IconButton(
                             onClick = {
-                                fabExpanded = false
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                selectedPaths = if (allVisibleSelected) {
+                                    emptySet()
+                                } else {
+                                    visibleFiles.map { it.path }.toSet()
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Rounded.SelectAll,
+                                contentDescription = if (allVisibleSelected) "Seçimi Temizle" else "Tümünü Seç",
+                                tint = if (allVisibleSelected) Indigo400 else Slate100
+                            )
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Slate900,
+                        titleContentColor = Slate100
+                    ),
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                modifier = Modifier.size(32.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Indigo500
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.FolderSpecial,
+                                        contentDescription = null,
+                                        tint = Slate100,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    "OmniExplorer",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Slate100
+                                )
+                                Text(
+                                    "İzole Kasa • ${state.totalFiles} belge",
+                                    fontSize = 11.sp,
+                                    color = Slate400
                                 )
                             }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showBackupDialog = true }) {
+                            Icon(
+                                Icons.Rounded.Archive,
+                                contentDescription = "Yedekle / Geri Yükle",
+                                tint = Slate300
+                            )
+                        }
+                        IconButton(onClick = { showNewFolderDialog = true }) {
+                            Icon(
+                                Icons.Rounded.CreateNewFolder,
+                                contentDescription = "Yeni Klasör",
+                                tint = Slate300
+                            )
+                        }
+                        IconButton(onClick = onOpenSync) {
+                            Box {
+                                Icon(
+                                    Icons.Rounded.Wifi,
+                                    contentDescription = "Bilgisayara Bağlan",
+                                    tint = if (state.isConnected) Emerald400 else Slate300
+                                )
+                                if (state.isConnected) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.TopEnd),
+                                        shape = CircleShape,
+                                        color = Emerald500
+                                    ) {}
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            AnimatedVisibility(visible = selectionMode) {
+                Surface(
+                    color = Slate900,
+                    tonalElevation = NavigationBarDefaults.Elevation,
+                    border = BorderStroke(1.dp, Slate800),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BulkActionItem(
+                            icon = Icons.Rounded.DriveFileMove,
+                            label = "Taşı",
+                            tint = Amber400,
+                            onClick = { showBulkMoveDialog = true }
                         )
-                        FabMiniAction(
-                            label = "PDF / Dosya İçe Aktar",
-                            icon = Icons.Rounded.UploadFile,
+                        BulkActionItem(
+                            icon = Icons.Rounded.Share,
+                            label = "Paylaş",
                             tint = Indigo400,
                             onClick = {
-                                fabExpanded = false
-                                docPickerLauncher.launch(arrayOf("application/pdf", "image/*", "*/*"))
+                                shareMultipleFiles(selectedItems)
+                                selectedPaths = emptySet()
                             }
+                        )
+                        BulkActionItem(
+                            icon = Icons.Rounded.CloudUpload,
+                            label = "Wi-Fi Yükle",
+                            tint = Emerald400,
+                            onClick = {
+                                val batch = selectedItems
+                                selectedPaths = emptySet()
+                                viewModel.uploadItemsToDesktop(batch)
+                            }
+                        )
+                        BulkActionItem(
+                            icon = Icons.Rounded.Delete,
+                            label = "Sil",
+                            tint = Rose400,
+                            onClick = { showBulkDeleteDialog = true }
                         )
                     }
                 }
-                FloatingActionButton(
-                    onClick = { fabExpanded = !fabExpanded },
-                    containerColor = Indigo500,
-                    contentColor = Slate100,
-                    shape = CircleShape
-                ) {
-                    Icon(
-                        imageVector = if (fabExpanded) Icons.Rounded.Close else Icons.Rounded.Add,
-                        contentDescription = "Belge Ekle"
-                    )
+            }
+        },
+        floatingActionButton = {
+            if (!selectionMode) {
+                Column(horizontalAlignment = Alignment.End) {
+                    AnimatedVisibility(visible = fabExpanded) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        ) {
+                            FabMiniAction(
+                                label = "Belge Tara (PDF)",
+                                icon = Icons.Rounded.DocumentScanner,
+                                tint = Emerald400,
+                                onClick = { launchDocumentScanner() }
+                            )
+                            FabMiniAction(
+                                label = "Kamera (Özel Kasa)",
+                                icon = Icons.Rounded.CameraAlt,
+                                tint = Rose400,
+                                onClick = { launchCamera() }
+                            )
+                            FabMiniAction(
+                                label = "Galeriden Fotoğraf Seç",
+                                icon = Icons.Rounded.PhotoLibrary,
+                                tint = Purple400,
+                                onClick = {
+                                    fabExpanded = false
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            )
+                            FabMiniAction(
+                                label = "PDF / Dosya İçe Aktar",
+                                icon = Icons.Rounded.UploadFile,
+                                tint = Indigo400,
+                                onClick = {
+                                    fabExpanded = false
+                                    docPickerLauncher.launch(arrayOf("application/pdf", "image/*", "*/*"))
+                                }
+                            )
+                        }
+                    }
+                    FloatingActionButton(
+                        onClick = { fabExpanded = !fabExpanded },
+                        containerColor = Indigo500,
+                        contentColor = Slate100,
+                        shape = CircleShape
+                    ) {
+                        Icon(
+                            imageVector = if (fabExpanded) Icons.Rounded.Close else Icons.Rounded.Add,
+                            contentDescription = "Belge Ekle"
+                        )
+                    }
                 }
             }
         }
@@ -464,8 +625,14 @@ fun VaultScreen(
                                 item = hit.item,
                                 localFile = remember(hit.item.path) { viewModel.getLocalFile(hit.item.path) },
                                 isNoteExpanded = hit.item.path in state.expandedNotePaths,
+                                selectionMode = selectionMode,
+                                isSelected = hit.item.path in selectedPaths,
                                 matchBadge = "%${hit.score} • ${hit.reason}",
-                                onOpen = { onOpenFile(hit.item) },
+                                onOpen = {
+                                    if (selectionMode) toggleSelection(hit.item.path)
+                                    else onOpenFile(hit.item, visibleFiles)
+                                },
+                                onLongPress = { toggleSelection(hit.item.path) },
                                 onToggleNote = { viewModel.toggleNoteExpanded(hit.item.path) },
                                 onSaveNote = { viewModel.saveDescription(hit.item.path, it) },
                                 onRename = { itemToRename = hit.item },
@@ -502,7 +669,13 @@ fun VaultScreen(
                                     item = entry,
                                     localFile = remember(entry.path) { viewModel.getLocalFile(entry.path) },
                                     isNoteExpanded = entry.path in state.expandedNotePaths,
-                                    onOpen = { onOpenFile(entry) },
+                                    selectionMode = selectionMode,
+                                    isSelected = entry.path in selectedPaths,
+                                    onOpen = {
+                                        if (selectionMode) toggleSelection(entry.path)
+                                        else onOpenFile(entry, visibleFiles)
+                                    },
+                                    onLongPress = { toggleSelection(entry.path) },
                                     onToggleNote = { viewModel.toggleNoteExpanded(entry.path) },
                                     onSaveNote = { viewModel.saveDescription(entry.path, it) },
                                     onRename = { itemToRename = entry },
@@ -548,15 +721,48 @@ fun VaultScreen(
     }
 
     itemToRename?.let { target ->
+        val (initialBase, ext) = remember(target.name, target.isDirectory) {
+            if (target.isDirectory) target.name to ""
+            else splitFileName(target.name)
+        }
         TextInputDialog(
-            title = "Yeniden Adlandır",
-            label = "Yeni Ad",
-            initialValue = target.name,
+            title = if (target.isDirectory) "Klasörü Yeniden Adlandır" else "Belgeyi Yeniden Adlandır",
+            label = if (target.isDirectory) "Klasör Adı" else "Belge Adı",
+            initialValue = initialBase,
+            suffixText = ext.ifEmpty { null },
+            helperText = if (ext.isNotEmpty()) "Uzantı ($ext) otomatik korunur." else null,
             confirmText = "Değiştir",
             onDismiss = { itemToRename = null },
             onConfirm = { newName ->
                 itemToRename = null
                 viewModel.renameItem(target, newName)
+            }
+        )
+    }
+
+    if (showBulkMoveDialog) {
+        MoveItemDialog(
+            itemName = "${selectedItems.size} Belge",
+            folders = state.allFolders,
+            onDismiss = { showBulkMoveDialog = false },
+            onSelectFolder = { folder ->
+                val batch = selectedItems
+                showBulkMoveDialog = false
+                selectedPaths = emptySet()
+                viewModel.moveItems(batch, folder)
+            }
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        ConfirmBulkDeleteDialog(
+            count = selectedItems.size,
+            onDismiss = { showBulkDeleteDialog = false },
+            onConfirm = {
+                val batch = selectedItems
+                showBulkDeleteDialog = false
+                selectedPaths = emptySet()
+                viewModel.deleteItems(batch)
             }
         )
     }
@@ -612,6 +818,25 @@ fun VaultScreen(
                 viewModel.importScannedUri(uri, finalName, desc)
             }
         )
+    }
+}
+
+@Composable
+private fun BulkActionItem(
+    icon: ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, color = Slate100, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

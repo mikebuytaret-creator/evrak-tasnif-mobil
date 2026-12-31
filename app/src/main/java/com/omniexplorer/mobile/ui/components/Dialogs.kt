@@ -48,27 +48,55 @@ import com.omniexplorer.mobile.ui.theme.Slate400
 import com.omniexplorer.mobile.ui.theme.Slate800
 import com.omniexplorer.mobile.ui.theme.Slate950
 
+/**
+ * Splits a file name into editable base name and preserved extension (including dot).
+ * Example: "rapor.2026.pdf" -> ("rapor.2026", ".pdf")
+ */
+fun splitFileName(fileName: String): Pair<String, String> {
+    val dotIndex = fileName.lastIndexOf('.')
+    if (dotIndex <= 0 || dotIndex == fileName.lastIndex) {
+        return fileName to ""
+    }
+    return fileName.substring(0, dotIndex) to fileName.substring(dotIndex)
+}
+
 @Composable
 fun TextInputDialog(
     title: String,
     label: String,
     initialValue: String = "",
+    suffixText: String? = null,
+    helperText: String? = null,
     confirmText: String = "Kaydet",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var value by remember { mutableStateOf(initialValue) }
+    var value by remember(initialValue) { mutableStateOf(initialValue) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text(label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = { Text(label) },
+                    suffix = if (!suffixText.isNullOrEmpty()) {
+                        {
+                            Text(
+                                text = suffixText,
+                                color = Slate400,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else null,
+                    supportingText = if (!helperText.isNullOrEmpty()) {
+                        { Text(helperText, color = Slate400, fontSize = 11.sp) }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         },
         confirmButton = {
             Button(
@@ -91,7 +119,8 @@ fun SaveDocumentMetaDialog(
     onDismiss: () -> Unit,
     onConfirm: (docName: String, description: String) -> Unit
 ) {
-    var docName by remember { mutableStateOf(suggestedName) }
+    val (suggestedBase, suggestedExt) = remember(suggestedName) { splitFileName(suggestedName) }
+    var docName by remember(suggestedName) { mutableStateOf(suggestedBase) }
     var description by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -102,6 +131,15 @@ fun SaveDocumentMetaDialog(
                     value = docName,
                     onValueChange = { docName = it },
                     label = { Text("Belge Adı") },
+                    suffix = if (suggestedExt.isNotEmpty()) {
+                        {
+                            Text(
+                                text = suggestedExt,
+                                color = Slate400,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -119,7 +157,15 @@ fun SaveDocumentMetaDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(docName.trim(), description.trim()) },
+                onClick = {
+                    val base = docName.trim().ifBlank { suggestedBase }
+                    val finalName = if (suggestedExt.isNotEmpty() && !base.endsWith(suggestedExt, ignoreCase = true)) {
+                        "$base$suggestedExt"
+                    } else {
+                        base
+                    }
+                    onConfirm(finalName, description.trim())
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = Indigo500)
             ) {
                 Text("Kasaya Kaydet")
@@ -193,6 +239,39 @@ fun ConfirmDeleteDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = Rose400)
             ) {
                 Text("Sil")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("İptal") }
+        }
+    )
+}
+
+@Composable
+fun ConfirmBulkDeleteDialog(
+    count: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$count Belgeyi Sil") },
+        text = {
+            Column {
+                Text("Seçili $count belge uygulamanın kasasından kalıcı olarak silinecek.")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Açıklama ve çeviri notları da temizlenir.",
+                    color = Slate400
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = Rose400)
+            ) {
+                Text("Tümünü Sil")
             }
         },
         dismissButton = {

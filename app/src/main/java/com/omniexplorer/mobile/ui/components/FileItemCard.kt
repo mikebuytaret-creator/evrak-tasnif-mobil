@@ -2,7 +2,9 @@ package com.omniexplorer.mobile.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,9 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
@@ -47,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -168,13 +175,17 @@ private fun countFiles(node: FileItem): Int {
     return node.children.orEmpty().sumOf { countFiles(it) }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileItemCard(
     item: FileItem,
     localFile: File? = null,
     isNoteExpanded: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     matchBadge: String? = null,
     onOpen: () -> Unit,
+    onLongPress: () -> Unit = {},
     onToggleNote: () -> Unit,
     onSaveNote: (String) -> Unit,
     onRename: () -> Unit,
@@ -186,31 +197,61 @@ fun FileItemCard(
     var draftNote by remember(item.path, item.description) {
         mutableStateOf(item.description.orEmpty())
     }
+    val haptics = LocalHapticFeedback.current
     val hasNote = !item.description.isNullOrBlank()
     val hasTranslation = item.translation != null
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = Slate900,
+        color = if (isSelected) Indigo500.copy(alpha = 0.16f) else Slate900,
         border = BorderStroke(
-            width = 1.dp,
-            color = if (isNoteExpanded) Indigo500.copy(alpha = 0.6f) else Slate800
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = when {
+                isSelected -> Indigo500
+                isNoteExpanded -> Indigo500.copy(alpha = 0.6f)
+                else -> Slate800
+            }
         )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpen() }
-                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                    .combinedClickable(
+                        onClick = { onOpen() },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        }
+                    )
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = if (selectionMode) 12.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DocumentThumbnail(
-                    item = item,
-                    localFile = localFile,
-                    size = 52.dp
-                )
+                Box {
+                    DocumentThumbnail(
+                        item = item,
+                        localFile = localFile,
+                        size = 52.dp
+                    )
+                    if (selectionMode) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSelected) Indigo500 else Slate950.copy(alpha = 0.8f),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .align(Alignment.TopStart)
+                                .padding(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (isSelected) Slate100 else Slate400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
 
                 Spacer(Modifier.width(12.dp))
 
@@ -280,54 +321,56 @@ fun FileItemCard(
                     }
                 }
 
-                // Inline Accordion Note toggle (matching desktop FileItemRow)
-                IconButton(onClick = onToggleNote) {
-                    Icon(
-                        imageVector = if (isNoteExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = "Açıklama",
-                        tint = if (hasNote || isNoteExpanded) Indigo400 else Slate400
-                    )
-                }
-
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Seçenekler", tint = Slate400)
+                if (!selectionMode) {
+                    // Inline Accordion Note toggle (matching desktop FileItemRow)
+                    IconButton(onClick = onToggleNote) {
+                        Icon(
+                            imageVector = if (isNoteExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Açıklama",
+                            tint = if (hasNote || isNoteExpanded) Indigo400 else Slate400
+                        )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Aç") },
-                            leadingIcon = { Icon(Icons.Rounded.Description, null) },
-                            onClick = { menuExpanded = false; onOpen() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Bilgisayara Gönder") },
-                            leadingIcon = { Icon(Icons.Rounded.CloudUpload, null, tint = Emerald400) },
-                            onClick = { menuExpanded = false; onSendToDesktop() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Yeniden Adlandır") },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                            onClick = { menuExpanded = false; onRename() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Taşı") },
-                            leadingIcon = { Icon(Icons.Rounded.DriveFileMove, null) },
-                            onClick = { menuExpanded = false; onMove() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Sil", color = Rose400) },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Rose400) },
-                            onClick = { menuExpanded = false; onDelete() }
-                        )
+
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Seçenekler", tint = Slate400)
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Aç") },
+                                leadingIcon = { Icon(Icons.Rounded.Description, null) },
+                                onClick = { menuExpanded = false; onOpen() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Bilgisayara Gönder") },
+                                leadingIcon = { Icon(Icons.Rounded.CloudUpload, null, tint = Emerald400) },
+                                onClick = { menuExpanded = false; onSendToDesktop() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Yeniden Adlandır") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                onClick = { menuExpanded = false; onRename() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Taşı") },
+                                leadingIcon = { Icon(Icons.Rounded.DriveFileMove, null) },
+                                onClick = { menuExpanded = false; onMove() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sil", color = Rose400) },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Rose400) },
+                                onClick = { menuExpanded = false; onDelete() }
+                            )
+                        }
                     }
                 }
             }
 
             // Expandable Accordion Description Box
-            AnimatedVisibility(visible = isNoteExpanded) {
+            AnimatedVisibility(visible = isNoteExpanded && !selectionMode) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

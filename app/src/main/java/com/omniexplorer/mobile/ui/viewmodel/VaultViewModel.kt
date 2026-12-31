@@ -31,6 +31,7 @@ data class VaultUiState(
     val message: String? = null,
     val error: String? = null,
     val selectedFile: FileItem? = null,
+    val viewerFiles: List<FileItem> = emptyList(),
     val syncConfig: DesktopConnectionConfig = DesktopConnectionConfig(),
     val isConnected: Boolean = false,
     val remoteWorkspace: WorkspaceResponse? = null,
@@ -121,8 +122,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val hits = if (state.searchQuery.isNotBlank()) {
                     storage.searchLocal(tree, state.searchQuery)
                 } else emptyList()
+                val allFlattened = storage.flattenFiles(tree)
                 val updatedSelected = state.selectedFile?.let { sel ->
-                    storage.flattenFiles(tree).firstOrNull { it.path == sel.path }
+                    allFlattened.firstOrNull { it.path == sel.path }
+                }
+                val updatedViewerFiles = if (state.viewerFiles.isEmpty()) {
+                    emptyList()
+                } else {
+                    val byPath = allFlattened.associateBy { it.path }
+                    state.viewerFiles.mapNotNull { byPath[it.path] }
                 }
                 state.copy(
                     tree = tree,
@@ -130,6 +138,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     vaultSizeBytes = sizeBytes,
                     searchHits = hits,
                     selectedFile = updatedSelected,
+                    viewerFiles = updatedViewerFiles,
                     isLoading = false
                 )
             }
@@ -161,6 +170,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectFile(item: FileItem?) {
         _uiState.update { it.copy(selectedFile = item) }
+    }
+
+    fun openFile(item: FileItem, siblings: List<FileItem>) {
+        val list = siblings.ifEmpty { listOf(item) }
+        _uiState.update { it.copy(selectedFile = item, viewerFiles = list) }
     }
 
     fun getLocalFile(relPath: String): File = storage.getFile(relPath)
@@ -257,17 +271,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             storage.renameItem(item.path, newName)
                 .onSuccess { newRelPath ->
-                    // Keep DocumentViewer open and synced if the currently viewed file was renamed
-                    if (_uiState.value.selectedFile?.path == item.path) {
-                        val updatedName = newRelPath.substringAfterLast('/')
-                        _uiState.update { state ->
-                            state.copy(
-                                selectedFile = state.selectedFile?.copy(
-                                    path = newRelPath,
-                                    name = updatedName
-                                )
-                            )
+                    val updatedName = newRelPath.substringAfterLast('/')
+                    // Keep DocumentViewer open and synced if the renamed file is in the active pager
+                    _uiState.update { state ->
+                        val nextSelected = if (state.selectedFile?.path == item.path) {
+                            state.selectedFile.copy(path = newRelPath, name = updatedName)
+                        } else state.selectedFile
+                        val nextViewerFiles = state.viewerFiles.map { f ->
+                            if (f.path == item.path) f.copy(path = newRelPath, name = updatedName) else f
                         }
+                        state.copy(selectedFile = nextSelected, viewerFiles = nextViewerFiles)
                     }
                     emitMessage("Ad güncellendi.")
                     refreshVault()
@@ -287,17 +300,77 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveItems(items: List<FileItem>, targetFolder: String) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            var moved = 0
+            var lastError: String? = null
+            for (item in items) {
+                storage.moveItem(item.path, targetFolder)
+                    .onSuccess { moved++ }
+                    .onFailure { lastError = it.message }
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            if (moved > 0) {
+                emitMessage("$moved belge taşındı.")
+                refreshVault()
+            } else if (lastError != null) {
+                emitError(lastError)
+            }
+        }
+    }
+
     fun deleteItem(item: FileItem) {
         viewModelScope.launch {
             storage.deleteItem(item.path)
                 .onSuccess {
-                    if (_uiState.value.selectedFile?.path == item.path) {
-                        _uiState.update { it.copy(selectedFile = null) }
+                    _uiState.update { state ->
+                        val oldIdx = state.viewerFiles.indexOfFirst { it.path == item.path }
+                        val remaining = state.viewerFiles.filterNot { it.path == item.path }
+                        val nextSelected = if (state.selectedFile?.path == item.path) {
+                            when {
+                                remaining.isEmpty() -> null
+                                oldIdx >= remaining.size -> remaining.last()
+                                oldIdx >= 0 -> remaining[oldIdx]
+                                else -> null
+                            }
+                        } else state.selectedFile
+                        state.copy(selectedFile = nextSelected, viewerFiles = remaining)
                     }
                     emitMessage("\"${item.name}\" silindi.")
                     refreshVault()
                 }
                 .onFailure { emitError(it.message) }
+        }
+    }
+
+    fun deleteItems(items: List<FileItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            var deleted = 0
+            var lastError: String? = null
+            val deletedPaths = mutableSetOf<String>()
+            for (item in items) {
+                storage.deleteItem(item.path)
+                    .onSuccess {
+                        deleted++
+                        deletedPaths.add(item.path)
+                    }
+                    .onFailure { lastError = it.message }
+            }
+            _uiState.update { state ->
+                val remaining = state.viewerFiles.filterNot { it.path in deletedPaths }
+                val nextSelected = if (state.selectedFile?.path in deletedPaths) null else state.selectedFile
+                state.copy(isBusy = false, viewerFiles = remaining, selectedFile = nextSelected)
+            }
+            if (deleted > 0) {
+                emitMessage("$deleted belge silindi.")
+                refreshVault()
+            } else if (lastError != null) {
+                emitError(lastError)
+            }
         }
     }
 
@@ -474,29 +547,32 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uploadAllToDesktop() {
+    fun uploadItemsToDesktop(items: List<FileItem>) {
         val cfg = _uiState.value.syncConfig
         if (!cfg.isConfigured) {
             emitError("Önce bilgisayara bağlanın.")
             return
         }
-        val files = _uiState.value.allFiles
-        if (files.isEmpty()) {
-            emitError("Gönderilecek dosya yok.")
+        if (items.isEmpty()) {
+            emitError("Gönderilecek dosya seçilmedi.")
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncLoading = true) }
+            _uiState.update { it.copy(isSyncLoading = true, isBusy = true) }
             val targetFolder = cfg.targetDesktopFolder.ifBlank { "telefondan indirilenler" }
             var ok = 0
-            for ((idx, item) in files.withIndex()) {
-                _uiState.update { it.copy(syncStatusText = "Gönderiliyor (${idx + 1}/${files.size}): ${item.name}") }
+            for ((idx, item) in items.withIndex()) {
+                _uiState.update { it.copy(syncStatusText = "Gönderiliyor (${idx + 1}/${items.size}): ${item.name}") }
                 val res = syncClient.uploadFile(cfg, storage.getFile(item.path), item, targetFolder)
                 if (res.isSuccess) ok++
             }
-            _uiState.update { it.copy(isSyncLoading = false, syncStatusText = null) }
-            emitMessage("$ok / ${files.size} dosya bilgisayara gönderildi.")
+            _uiState.update { it.copy(isSyncLoading = false, isBusy = false, syncStatusText = null) }
+            emitMessage("$ok / ${items.size} belge bilgisayara gönderildi.")
         }
+    }
+
+    fun uploadAllToDesktop() {
+        uploadItemsToDesktop(_uiState.value.allFiles)
     }
 
     fun exportBackup(outputUri: Uri) {

@@ -280,8 +280,17 @@ class VaultStorageManager(private val context: Context) {
 
             var cleanName = sanitizeName(newName)
             require(cleanName.isNotBlank()) { "Yeni ad boş olamaz." }
-            if (oldFile.isFile && !cleanName.contains('.') && oldFile.extension.isNotEmpty()) {
-                cleanName = "$cleanName.${oldFile.extension}"
+            if (oldFile.isFile && oldFile.extension.isNotEmpty()) {
+                val origExt = oldFile.extension
+                val dotExt = ".$origExt"
+                val base = if (cleanName.endsWith(dotExt, ignoreCase = true) && cleanName.length > dotExt.length) {
+                    cleanName.dropLast(dotExt.length)
+                } else {
+                    cleanName
+                }
+                val safeBase = base.trim().trim('.')
+                require(safeBase.isNotBlank()) { "Yeni ad boş olamaz." }
+                cleanName = "$safeBase.$origExt"
             }
 
             val parentRel = cleanOld.substringBeforeLast('/', "")
