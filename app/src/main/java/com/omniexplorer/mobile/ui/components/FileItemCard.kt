@@ -67,6 +67,7 @@ import com.omniexplorer.mobile.ui.theme.Slate700
 import com.omniexplorer.mobile.ui.theme.Slate800
 import com.omniexplorer.mobile.ui.theme.Slate900
 import com.omniexplorer.mobile.ui.theme.Slate950
+import java.io.File
 import java.util.Locale
 
 fun formatFileSize(bytes: Long?): String {
@@ -170,6 +171,7 @@ private fun countFiles(node: FileItem): Int {
 @Composable
 fun FileItemCard(
     item: FileItem,
+    localFile: File? = null,
     isNoteExpanded: Boolean,
     matchBadge: String? = null,
     onOpen: () -> Unit,
@@ -187,17 +189,6 @@ fun FileItemCard(
     val hasNote = !item.description.isNullOrBlank()
     val hasTranslation = item.translation != null
 
-    val iconVector = when {
-        item.isPdfFile -> Icons.Rounded.PictureAsPdf
-        item.isImageFile -> Icons.Rounded.Image
-        else -> Icons.Rounded.InsertDriveFile
-    }
-    val iconTint = when {
-        item.isPdfFile -> Rose400
-        item.isImageFile -> Purple400
-        else -> Indigo400
-    }
-
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -212,23 +203,14 @@ fun FileItemCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onOpen() }
-                    .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    modifier = Modifier.size(40.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = iconTint.copy(alpha = 0.14f)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = iconVector,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                DocumentThumbnail(
+                    item = item,
+                    localFile = localFile,
+                    size = 52.dp
+                )
 
                 Spacer(Modifier.width(12.dp))
 

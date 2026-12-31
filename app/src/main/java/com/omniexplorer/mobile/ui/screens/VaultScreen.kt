@@ -462,6 +462,7 @@ fun VaultScreen(
                         items(state.searchHits, key = { it.item.path }) { hit ->
                             FileItemCard(
                                 item = hit.item,
+                                localFile = remember(hit.item.path) { viewModel.getLocalFile(hit.item.path) },
                                 isNoteExpanded = hit.item.path in state.expandedNotePaths,
                                 matchBadge = "%${hit.score} • ${hit.reason}",
                                 onOpen = { onOpenFile(hit.item) },
@@ -499,6 +500,7 @@ fun VaultScreen(
                             } else {
                                 FileItemCard(
                                     item = entry,
+                                    localFile = remember(entry.path) { viewModel.getLocalFile(entry.path) },
                                     isNoteExpanded = entry.path in state.expandedNotePaths,
                                     onOpen = { onOpenFile(entry) },
                                     onToggleNote = { viewModel.toggleNoteExpanded(entry.path) },

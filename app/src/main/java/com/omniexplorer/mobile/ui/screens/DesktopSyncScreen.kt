@@ -72,7 +72,9 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.omniexplorer.mobile.data.local.MetadataManager
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.DocumentThumbnail
 import com.omniexplorer.mobile.ui.components.formatFileSize
+import java.io.File
 import com.omniexplorer.mobile.ui.theme.Amber400
 import com.omniexplorer.mobile.ui.theme.Emerald400
 import com.omniexplorer.mobile.ui.theme.Emerald500
@@ -389,6 +391,7 @@ fun DesktopSyncScreen(
                                 val alreadyLocal = MetadataManager.normalizeRelPath(entry.path) in state.localPathsSet
                                 RemoteFileRow(
                                     item = entry,
+                                    localFile = if (alreadyLocal) remember(entry.path) { viewModel.getLocalFile(entry.path) } else null,
                                     alreadyLocal = alreadyLocal,
                                     onDownload = { viewModel.downloadRemoteFile(entry) }
                                 )
@@ -448,17 +451,11 @@ fun DesktopSyncScreen(
                                     modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    val icon = when {
-                                        item.isPdfFile -> Icons.Rounded.PictureAsPdf
-                                        item.isImageFile -> Icons.Rounded.Image
-                                        else -> Icons.Rounded.InsertDriveFile
-                                    }
-                                    val tint = when {
-                                        item.isPdfFile -> Rose400
-                                        item.isImageFile -> Purple400
-                                        else -> Indigo400
-                                    }
-                                    Icon(icon, null, tint = tint)
+                                    DocumentThumbnail(
+                                        item = item,
+                                        localFile = remember(item.path) { viewModel.getLocalFile(item.path) },
+                                        size = 44.dp
+                                    )
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -496,6 +493,7 @@ fun DesktopSyncScreen(
 @Composable
 private fun RemoteFileRow(
     item: FileItem,
+    localFile: File? = null,
     alreadyLocal: Boolean,
     onDownload: () -> Unit
 ) {
@@ -509,17 +507,11 @@ private fun RemoteFileRow(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val icon = when {
-                item.isPdfFile -> Icons.Rounded.PictureAsPdf
-                item.isImageFile -> Icons.Rounded.Image
-                else -> Icons.Rounded.InsertDriveFile
-            }
-            val tint = when {
-                item.isPdfFile -> Rose400
-                item.isImageFile -> Purple400
-                else -> Indigo400
-            }
-            Icon(icon, null, tint = tint)
+            DocumentThumbnail(
+                item = item,
+                localFile = localFile,
+                size = 44.dp
+            )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
