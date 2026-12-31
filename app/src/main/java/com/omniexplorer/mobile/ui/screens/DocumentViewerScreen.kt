@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -118,6 +119,10 @@ fun DocumentViewerScreen(
     val tabs = remember(hasTranslation) {
         if (hasTranslation) listOf("Belge", "Açıklama", "TR Çeviri")
         else listOf("Belge", "Açıklama")
+    }
+
+    BackHandler(enabled = true) {
+        if (selectedTab != 0) selectedTab = 0 else onBack()
     }
 
     LaunchedEffect(state.message) {

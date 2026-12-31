@@ -3,6 +3,7 @@ package com.omniexplorer.mobile.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
@@ -135,6 +136,20 @@ fun VaultScreen(
         state.error?.let {
             snackbarHostState.showSnackbar(it)
             viewModel.clearError()
+        }
+    }
+
+    // Intercept Android Back button so it steps back instead of exiting the app
+    BackHandler(
+        enabled = fabExpanded || state.searchQuery.isNotEmpty() || state.currentFolder.isNotEmpty()
+    ) {
+        when {
+            fabExpanded -> fabExpanded = false
+            state.searchQuery.isNotEmpty() -> viewModel.onSearchQueryChanged("")
+            state.currentFolder.isNotEmpty() -> {
+                val parent = state.currentFolder.substringBeforeLast('/', "")
+                viewModel.navigateToFolder(parent)
+            }
         }
     }
 

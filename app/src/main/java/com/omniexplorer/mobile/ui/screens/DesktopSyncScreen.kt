@@ -1,5 +1,6 @@
 package com.omniexplorer.mobile.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -106,6 +107,19 @@ fun DesktopSyncScreen(
     }
     var selectedTab by remember { mutableIntStateOf(0) }
 
+    fun handleBack() {
+        when {
+            state.isConnected && selectedTab == 0 && state.remoteFolder.isNotEmpty() -> {
+                val parent = state.remoteFolder.substringBeforeLast('/', "")
+                viewModel.navigateRemoteFolder(parent)
+            }
+            selectedTab != 0 -> selectedTab = 0
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = true) { handleBack() }
+
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbarHostState.showSnackbar(it)
@@ -145,7 +159,7 @@ fun DesktopSyncScreen(
                     titleContentColor = Slate100
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { handleBack() }) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = Slate100)
                     }
                 },
