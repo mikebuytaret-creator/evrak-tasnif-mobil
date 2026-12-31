@@ -1,12 +1,15 @@
 package com.omniexplorer.mobile
 
 import android.app.Application
+import com.omniexplorer.mobile.data.local.BackupManager
 import com.omniexplorer.mobile.data.local.SyncPreferences
 import com.omniexplorer.mobile.data.local.VaultStorageManager
 import com.omniexplorer.mobile.data.remote.DesktopSyncClient
 
 class OmniExplorerApp : Application() {
     lateinit var vaultStorage: VaultStorageManager
+        private set
+    lateinit var backupManager: BackupManager
         private set
     lateinit var syncPreferences: SyncPreferences
         private set
@@ -16,6 +19,7 @@ class OmniExplorerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         vaultStorage = VaultStorageManager(this)
+        backupManager = BackupManager(this, vaultStorage)
         syncPreferences = SyncPreferences(this)
         syncClient = DesktopSyncClient()
     }

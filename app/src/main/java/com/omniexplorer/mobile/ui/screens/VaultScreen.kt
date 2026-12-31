@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -75,6 +76,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.omniexplorer.mobile.data.model.FileItem
+import com.omniexplorer.mobile.ui.components.BackupRestoreDialog
 import com.omniexplorer.mobile.ui.components.ConfirmDeleteDialog
 import com.omniexplorer.mobile.ui.components.FileItemCard
 import com.omniexplorer.mobile.ui.components.FolderCard
@@ -114,6 +116,7 @@ fun VaultScreen(
 
     var fabExpanded by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
     var itemToRename by remember { mutableStateOf<FileItem?>(null) }
     var itemToMove by remember { mutableStateOf<FileItem?>(null) }
     var itemToDelete by remember { mutableStateOf<FileItem?>(null) }
@@ -147,6 +150,19 @@ fun VaultScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importUris(uris)
+    }
+
+    // 2b. ZIP Backup Export & Import launchers
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importBackup(uri)
     }
 
     // 3. System Camera capture strictly into app-private cache (never enters DCIM/Gallery!)
@@ -271,6 +287,13 @@ fun VaultScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showBackupDialog = true }) {
+                        Icon(
+                            Icons.Rounded.Archive,
+                            contentDescription = "Yedekle / Geri Yükle",
+                            tint = Slate300
+                        )
+                    }
                     IconButton(onClick = { showNewFolderDialog = true }) {
                         Icon(
                             Icons.Rounded.CreateNewFolder,
@@ -479,6 +502,21 @@ fun VaultScreen(
     }
 
     // Dialogs
+    if (showBackupDialog) {
+        BackupRestoreDialog(
+            totalFiles = state.totalFiles,
+            totalBytes = state.vaultSizeBytes,
+            onDismiss = { showBackupDialog = false },
+            onExportZip = {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                exportZipLauncher.launch("OmniExplorer_Yedek_$stamp.zip")
+            },
+            onImportZip = {
+                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            }
+        )
+    }
+
     if (showNewFolderDialog) {
         TextInputDialog(
             title = "Yeni Klasör",

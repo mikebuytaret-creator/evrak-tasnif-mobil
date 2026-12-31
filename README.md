@@ -33,10 +33,40 @@ Masaüstü **OmniExplorer** uygulamasından tamamen bağımsız, saf Android (Ko
 
 ## GitHub Actions ile APK Oluşturma
 
-1. Bu `evrak-takip-android` klasörünün içeriğini GitHub'da **yeni ve bağımsız bir repository**'ye yükleyin (`git init`, `git add .`, `git commit`, `git push`).
-2. GitHub'da **Actions** sekmesine girin; **`Build Android APK`** workflow'u otomatik olarak çalışır.
-3. İşlem bitince sayfanın altındaki **Artifacts → `OmniExplorer-Mobile-APK`** bağlantısından `OmniExplorer-Mobile-debug.apk` dosyasını indirip telefonunuza kurabilirsiniz.
-4. `v1.0.0` gibi bir git tag push ederseniz APK otomatik olarak **Releases** sayfasına da eklenir.
+1. Bu repo'da **Actions** sekmesine girin; **`Build Android APK`** workflow'u her push'ta otomatik çalışır.
+2. İşlem bitince sayfanın altındaki **Artifacts → `OmniExplorer-Mobile-APK`** bağlantısından APK dosyasını indirip telefonunuza kurabilirsiniz.
+3. `v1.0.2` gibi bir git tag push ederseniz APK otomatik olarak **Releases** sayfasına da eklenir.
+
+## Sabit İmza Anahtarı (Veri Kaybı Olmadan Güncelleme — Önemli!)
+
+Android'de yeni APK'yı eskisinin **üzerine güncellemek** (dosyaların silinmemesi) için tüm APK'ların aynı imza anahtarıyla (keystore) imzalanması gerekir.
+
+Tek seferlik kurulum:
+
+1. Bilgisayarınızda (PowerShell) kendi sabit `.jks` anahtarınızı oluşturun:
+   ```powershell
+   keytool -genkeypair -v -keystore omniexplorer-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias omniexplorer
+   ```
+   *(Bu `.jks` dosyasını ve şifrenizi güvenli bir yerde saklayın; repoya asla yüklemeyin.)*
+
+2. `.jks` dosyasını Base64 olarak panoya kopyalayın:
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("omniexplorer-release.jks")) | Set-Clipboard
+   ```
+
+3. GitHub repo'da **Settings → Secrets and variables → Actions → New repository secret** altından şu 4 secret'ı ekleyin:
+   - `KEYSTORE_BASE64` → Panodaki Base64 metin
+   - `KEYSTORE_PASSWORD` → Belirlediğiniz keystore şifresi
+   - `KEY_ALIAS` → `omniexplorer`
+   - `KEY_PASSWORD` → Belirlediğiniz key şifresi
+
+Bu 4 secret tanımlandığında GitHub Actions otomatik olarak **kalıcı imzalı `OmniExplorer-Mobile.apk`** (Release) üretir; sonraki tüm sürümler eski uygulamanın üzerine veri kaybı olmadan güncellenir. *(Secret'lar henüz eklenmemişse workflow geçici `OmniExplorer-Mobile-debug.apk` üretir ve uyarı verir.)*
+
+## Yedekleme & Geri Yükleme (ZIP)
+
+- Ana ekranın üst çubuğundaki **Arşiv / Yedekle** simgesine dokunun.
+- **ZIP Yedek Al:** Tüm klasörler, PDF/fotoğraflar, açıklamalar ve TR çeviriler (`.workspace_meta.json`) tek bir `.zip` dosyasına aktarılır (Android Auto Backup 25 MB sınırına takılmaz).
+- **ZIP Yedekten Geri Yükle:** Mevcut dosyalar silinmez; `.workspace_meta.json` içindeki daha güncel notlar korunarak birleştirilir.
 
 ## Proje Yapısı
 
@@ -50,6 +80,7 @@ evrak-takip-android/
     ├── data/
     │   ├── model/WorkspaceModels.kt
     │   ├── local/
+    │   │   ├── BackupManager.kt       # ZIP yedekleme & birleştirerek geri yükleme (Zip Slip korumalı)
     │   │   ├── MetadataManager.kt     # .workspace_meta.json (MD5 ilk-8KB parmak izi uyumlu)
     │   │   ├── VaultStorageManager.kt # İzole OmniVault klasörü & Türkçe arama
     │   │   └── SyncPreferences.kt

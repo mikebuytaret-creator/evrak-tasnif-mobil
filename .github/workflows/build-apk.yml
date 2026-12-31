@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Debug APK
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -31,25 +31,61 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Debug APK
+      - name: Check signing secrets & decode keystore
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$RUNNER_TEMP/release.jks" >> "$GITHUB_OUTPUT"
+            echo "Sabit imza anahtari bulundu: Guncellenebilir Release APK derlenecek."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::KEYSTORE_* secrets henuz eklenmemis! Gecici debug.keystore ile derleniyor. Her guncellemede veri kaybi olmamasi icin README.md icindeki Sabit Imza Anahtari adimlarini uygulayin."
+          fi
+
+      - name: Build Permanently Signed Release APK
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace --no-daemon
+
+      - name: Build Debug APK (Fallback — secrets not configured yet)
+        if: steps.signing.outputs.signed != 'true'
         run: gradle assembleDebug --stacktrace --no-daemon
 
-      - name: Rename APK
+      - name: Prepare APK artifact
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/OmniExplorer-Mobile-debug.apk
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/OmniExplorer-Mobile.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk dist/OmniExplorer-Mobile-debug.apk
+          fi
           ls -lh dist/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OmniExplorer-Mobile-APK
-          path: dist/OmniExplorer-Mobile-debug.apk
+          path: dist/*.apk
           retention-days: 30
 
       - name: Publish GitHub Release (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/OmniExplorer-Mobile-debug.apk
+          files: dist/*.apk
           generate_release_notes: true
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

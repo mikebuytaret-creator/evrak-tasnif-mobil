@@ -21,6 +21,7 @@ import java.io.File
 data class VaultUiState(
     val tree: List<FileItem> = emptyList(),
     val totalFiles: Int = 0,
+    val vaultSizeBytes: Long = 0L,
     val currentFolder: String = "",
     val searchQuery: String = "",
     val searchHits: List<SearchHit> = emptyList(),
@@ -98,6 +99,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as OmniExplorerApp
     private val storage = app.vaultStorage
+    private val backupManager = app.backupManager
     private val prefs = app.syncPreferences
     private val syncClient = app.syncClient
 
@@ -114,6 +116,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val (tree, count) = storage.scanVault()
+            val (_, sizeBytes) = backupManager.getVaultStats()
             _uiState.update { state ->
                 val hits = if (state.searchQuery.isNotBlank()) {
                     storage.searchLocal(tree, state.searchQuery)
@@ -124,6 +127,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     tree = tree,
                     totalFiles = count,
+                    vaultSizeBytes = sizeBytes,
                     searchHits = hits,
                     selectedFile = updatedSelected,
                     isLoading = false
@@ -480,6 +484,35 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update { it.copy(isSyncLoading = false, syncStatusText = null) }
             emitMessage("$ok / ${files.size} dosya bilgisayara gönderildi.")
+        }
+    }
+
+    fun exportBackup(outputUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            backupManager.exportVaultToZip(outputUri)
+                .onSuccess { count ->
+                    emitMessage("ZIP yedek oluşturuldu ($count belge + tüm notlar).")
+                }
+                .onFailure { err ->
+                    emitError(err.message ?: "Yedekleme başarısız.")
+                }
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    fun importBackup(inputUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            backupManager.importVaultFromZip(inputUri)
+                .onSuccess { count ->
+                    emitMessage("Yedek geri yüklendi ($count belge + notlar birleştirildi).")
+                    refreshVault()
+                }
+                .onFailure { err ->
+                    emitError(err.message ?: "Geri yükleme başarısız.")
+                }
+            _uiState.update { it.copy(isBusy = false) }
         }
     }
 
